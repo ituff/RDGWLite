@@ -1,0 +1,9 @@
+services:
+  gateway:
+    environment:
+      RDGWLITE_TLS: acme
+      RDGWLITE_ACME_DIRECTORY: "${RDGWLITE_ACME_DIRECTORY:-staging}"
+      RDGWLITE_ACME_EMAIL: "${RDGWLITE_ACME_EMAIL:-}"
+      RDGWLITE_ACME_ACCEPT_TERMS: "${RDGWLITE_ACME_ACCEPT_TERMS:-false}"
+    ports:
+      - "${RDGWLITE_BIND_IP:-127.0.0.1}:80:8080"

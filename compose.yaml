@@ -1,0 +1,58 @@
+name: rdgwlite
+services:
+  gateway:
+    image: "${RDGWLITE_IMAGE:-rdgwlite:0.1.0-rc.1}"
+    build:
+      context: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    user: "1001:1001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 128
+    environment:
+      RDGWLITE_GATEWAY: "${RDGWLITE_GATEWAY:?Set the gateway FQDN}"
+      RDGWLITE_HTTPS_PORT: "${RDGWLITE_HTTPS_PORT:-443}"
+      RDGWLITE_TLS: files
+      RDGWLITE_CA_FILE: "${RDGWLITE_CA_FILE:-}"
+      RDGWLITE_REQUIRE_CBT: "${RDGWLITE_REQUIRE_CBT:-true}"
+      RDGWLITE_IDLE_TIMEOUT: "${RDGWLITE_IDLE_TIMEOUT:-10m}"
+      RDGWLITE_MAX_SESSIONS: "${RDGWLITE_MAX_SESSIONS:-32}"
+      RDGWLITE_PER_USER: "${RDGWLITE_PER_USER:-4}"
+      RDGWLITE_MAX_CLIENTS: "${RDGWLITE_MAX_CLIENTS:-192}"
+      GOMEMLIMIT: 192MiB
+      GOMAXPROCS: "1"
+    ports:
+      - "${RDGWLITE_BIND_IP:-127.0.0.1}:${RDGWLITE_HTTPS_PORT:-443}:8443"
+    volumes:
+      - type: bind
+        source: ./state
+        target: /var/lib/rdgwlite
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./secrets/credential.key
+        target: /secrets/credential.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./certs
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [CMD, /usr/local/bin/rdgwlite, health, --live]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

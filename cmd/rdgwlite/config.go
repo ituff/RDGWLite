@@ -1,0 +1,258 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type settings struct {
+	host, listen, httpListen, authority string
+	state, key, cert, certKey, ca       string
+	mode, acmeDirectory, acmeEmail      string
+	requireCBT, acmeTerms               bool
+	maxSessions, perUser, maxClients    int
+	idle                                time.Duration
+}
+
+func env(key, fallback string) string {
+	if value := os.Getenv("RDGWLITE_" + key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func loadSettings() (settings, error) {
+	var s settings
+	var err error
+	if s.host, err = dnsName(env("GATEWAY", ""), true); err != nil {
+		return s, fmt.Errorf("RDGWLITE_GATEWAY: %w", err)
+	}
+	s.state = env("STATE_DIR", "/var/lib/rdgwlite")
+	s.key = env("KEY_FILE", "/secrets/credential.key")
+	s.cert = env("CERT_FILE", "/certs/fullchain.pem")
+	s.certKey = env("CERT_KEY_FILE", "/certs/privkey.pem")
+	s.ca = env("CA_FILE", "")
+	s.mode = env("TLS", "files")
+	s.acmeDirectory = env("ACME_DIRECTORY", "production")
+	s.acmeEmail = env("ACME_EMAIL", "")
+	s.acmeTerms = env("ACME_ACCEPT_TERMS", "false") == "true"
+	if s.mode != "files" && s.mode != "acme" {
+		return s, errors.New("TLS mode must be files or acme")
+	}
+	if s.mode == "acme" && s.acmeDirectory != "production" && s.acmeDirectory != "staging" {
+		return s, errors.New("ACME directory must be production or staging")
+	}
+	s.requireCBT, err = strconv.ParseBool(env("REQUIRE_CBT", "true"))
+	if err != nil {
+		return s, errors.New("invalid REQUIRE_CBT")
+	}
+	s.listen = env("LISTEN", ":8443")
+	s.httpListen = env("HTTP_LISTEN", ":8080")
+	for _, address := range []string{s.listen, s.httpListen} {
+		_, p, err := net.SplitHostPort(address)
+		if err != nil {
+			return s, err
+		}
+		if _, err := parsePort(p); err != nil {
+			return s, err
+		}
+	}
+	if p, err := parsePort(env("HTTPS_PORT", "443")); err != nil {
+		return s, err
+	} else if p == 443 {
+		s.authority = s.host
+	} else {
+		s.authority = net.JoinHostPort(s.host, strconv.Itoa(int(p)))
+	}
+	limits := []struct {
+		key, fallback string
+		min, max      int
+		out           *int
+	}{
+		{"MAX_SESSIONS", "32", 1, 128, &s.maxSessions},
+		{"PER_USER", "4", 1, 128, &s.perUser},
+		{"MAX_CLIENTS", "192", 2, 1024, &s.maxClients},
+	}
+	for _, limit := range limits {
+		n, err := strconv.Atoi(env(limit.key, limit.fallback))
+		if err != nil || n < limit.min || n > limit.max {
+			return s, fmt.Errorf("invalid RDGWLITE_%s", limit.key)
+		}
+		*limit.out = n
+	}
+	if s.perUser > s.maxSessions || s.maxClients < 2*s.maxSessions {
+		return s, errors.New("session limits must fit the global connection budget")
+	}
+	s.idle, err = time.ParseDuration(env("IDLE_TIMEOUT", "10m"))
+	if err != nil || s.idle < time.Second || s.idle > 24*time.Hour {
+		return s, errors.New("IDLE_TIMEOUT must be between 1s and 24h")
+	}
+	return s, nil
+}
+
+func (s settings) controlPath() string {
+	return filepath.Join(s.state, "control.sock")
+}
+
+var labelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+var idPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,31}$`)
+
+func identifier(value string) (string, error) {
+	value = strings.ToLower(value)
+	if !idPattern.MatchString(value) {
+		return "", errors.New("identifier must start with a letter and have 1–32 ASCII letters, digits, dots, underscores or hyphens")
+	}
+	return value, nil
+}
+
+func dnsName(value string, fqdn bool) (string, error) {
+	value = strings.TrimSuffix(strings.ToLower(value), ".")
+	labels := strings.Split(value, ".")
+	if len(value) > 253 || (fqdn && len(labels) < 2) {
+		return "", errors.New("invalid DNS name")
+	}
+	for _, label := range labels {
+		if !labelPattern.MatchString(label) {
+			return "", errors.New("invalid DNS name")
+		}
+	}
+	if _, err := netip.ParseAddr(value); err == nil {
+		return "", errors.New("expected a DNS name")
+	}
+	return value, nil
+}
+
+func parsePort(value string) (uint16, error) {
+	port, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || port == 0 {
+		return 0, errors.New("port must be between 1 and 65535")
+	}
+	return uint16(port), nil
+}
+
+type target struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Port     uint16   `json:"port"`
+	Address  string   `json:"address"`
+	Networks []string `json:"networks"`
+}
+
+func makeTarget(id, name, endpoint, clientPort, networks string) (target, error) {
+	var t target
+	var err error
+	if t.ID, err = identifier(id); err != nil {
+		return t, err
+	}
+	if t.Name, err = dnsName(name, false); err != nil {
+		return t, err
+	}
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return t, errors.New("address requires a host and TCP port")
+	}
+	if _, err := parsePort(port); err != nil {
+		return t, err
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.Unmap().String()
+	} else if host, err = dnsName(host, false); err != nil {
+		return t, err
+	}
+	if t.Port, err = parsePort(clientPort); err != nil {
+		return t, err
+	}
+	t.Address = net.JoinHostPort(host, port)
+	if networks == "" {
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return t, errors.New("DNS addresses require --networks with allowed CIDRs")
+		}
+		networks = netip.PrefixFrom(ip, ip.BitLen()).String()
+	}
+	for _, entry := range strings.Split(networks, ",") {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(entry))
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() || len(t.Networks) == 32 {
+			return t, errors.New("invalid target CIDR or too many networks")
+		}
+		t.Networks = append(t.Networks, prefix.Masked().String())
+	}
+	return t, nil
+}
+
+var blockedTargetIPs = map[netip.Addr]bool{
+	netip.MustParseAddr("100.100.100.200"): true,
+	netip.MustParseAddr("168.63.129.16"):   true,
+	netip.MustParseAddr("192.0.0.192"):     true,
+	netip.MustParseAddr("fd00:ec2::254"):   true,
+}
+
+type ipResolver interface {
+	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
+}
+
+func (t target) resolve(ctx context.Context, resolver ipResolver) ([]string, error) {
+	host, port, err := net.SplitHostPort(t.Address)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := parsePort(port); err != nil {
+		return nil, err
+	}
+	var ips []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		ips, err = resolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(ips) == 0 || len(ips) > 32 {
+		return nil, errors.New("invalid number of target addresses")
+	}
+	prefixes := make([]netip.Prefix, 0, len(t.Networks))
+	for _, network := range t.Networks {
+		prefix, err := netip.ParsePrefix(network)
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() {
+			return nil, errors.New("invalid stored network")
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	var endpoints []string
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if !ip.IsGlobalUnicast() || ip.Zone() != "" || blockedTargetIPs[ip] {
+			return nil, errors.New("target resolved to a prohibited address")
+		}
+		allowed := false
+		for _, prefix := range prefixes {
+			allowed = allowed || prefix.Contains(ip)
+		}
+		if !allowed {
+			return nil, errors.New("target resolved outside the registered networks")
+		}
+		endpoints = append(endpoints, net.JoinHostPort(ip.String(), port))
+	}
+	return endpoints, nil
+}
+
+func (s settings) profile(t target) string {
+	return strings.Join([]string{
+		"full address:s:" + net.JoinHostPort(t.Name, strconv.Itoa(int(t.Port))),
+		"gatewayhostname:s:" + s.authority,
+		"gatewayusagemethod:i:1", "gatewayprofileusagemethod:i:1",
+		"gatewaycredentialssource:i:0", "promptcredentialonce:i:0",
+		"enablecredsspsupport:i:1", "authentication level:i:1",
+		"redirectclipboard:i:0", "redirectprinters:i:0", "drivestoredirect:s:", "",
+	}, "\r\n")
+}
