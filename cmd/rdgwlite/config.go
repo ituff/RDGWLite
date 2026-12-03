@@ -19,6 +19,7 @@ type settings struct {
 	state, key, cert, certKey, ca       string
 	mode, acmeDirectory, acmeEmail      string
 	requireCBT, acmeTerms               bool
+	directTargets                       bool
 	maxSessions, perUser, maxClients    int
 	idle                                time.Duration
 }
@@ -45,6 +46,13 @@ func loadSettings() (settings, error) {
 	s.acmeDirectory = env("ACME_DIRECTORY", "production")
 	s.acmeEmail = env("ACME_EMAIL", "")
 	s.acmeTerms = env("ACME_ACCEPT_TERMS", "false") == "true"
+	switch env("TARGET_MODE", "registered") {
+	case "registered":
+	case "direct":
+		s.directTargets = true
+	default:
+		return s, errors.New("RDGWLITE_TARGET_MODE must be registered or direct")
+	}
 	if s.mode != "files" && s.mode != "acme" {
 		return s, errors.New("TLS mode must be files or acme")
 	}
@@ -103,6 +111,13 @@ func (s settings) controlPath() string {
 	return filepath.Join(s.state, "control.sock")
 }
 
+func (s settings) targetMode() string {
+	if s.directTargets {
+		return "direct"
+	}
+	return "registered"
+}
+
 var labelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,31}$`)
 
@@ -137,6 +152,18 @@ func parsePort(value string) (uint16, error) {
 		return 0, errors.New("port must be between 1 and 65535")
 	}
 	return uint16(port), nil
+}
+
+func targetHost(value string) (string, error) {
+	if unbracketed, ok := strings.CutPrefix(value, "["); ok {
+		if host, ok := strings.CutSuffix(unbracketed, "]"); ok {
+			value = host
+		}
+	}
+	if ip, err := netip.ParseAddr(value); err == nil && ip.Zone() == "" {
+		return ip.Unmap().String(), nil
+	}
+	return dnsName(value, false)
 }
 
 type target struct {
@@ -196,11 +223,17 @@ var blockedTargetIPs = map[netip.Addr]bool{
 	netip.MustParseAddr("fd00:ec2::254"):   true,
 }
 
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
 type ipResolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
 
 func (t target) resolve(ctx context.Context, resolver ipResolver) ([]string, error) {
+	return t.resolvePolicy(ctx, resolver, false)
+}
+
+func (t target) resolvePolicy(ctx context.Context, resolver ipResolver, direct bool) ([]string, error) {
 	host, port, err := net.SplitHostPort(t.Address)
 	if err != nil {
 		return nil, err
@@ -234,7 +267,10 @@ func (t target) resolve(ctx context.Context, resolver ipResolver) ([]string, err
 		if !ip.IsGlobalUnicast() || ip.Zone() != "" || blockedTargetIPs[ip] {
 			return nil, errors.New("target resolved to a prohibited address")
 		}
-		allowed := false
+		if direct && !ip.IsPrivate() && !sharedAddressSpace.Contains(ip) {
+			return nil, errors.New("direct target must resolve to internal addresses")
+		}
+		allowed := direct && t.Networks == nil
 		for _, prefix := range prefixes {
 			allowed = allowed || prefix.Contains(ip)
 		}

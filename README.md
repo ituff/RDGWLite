@@ -45,6 +45,12 @@ docker compose exec gateway rdgwlite doctor
 
 Windows 用户打开导出的 `.rdp`，或在远程桌面客户端中手动设置网关和目标。关闭网关凭据复用。网关提示输入 RDGWLite 账号，目标提示输入独立的 Windows 账号。在企业阻断出站 NTLM 的环境中，需按所在组织策略确认网关认证可用性。公开兼容性声明以实机通过的版本为准。
 
+### 内网直连模式
+
+在 Compose 的 `.env` 中设置 `RDGWLITE_TARGET_MODE=direct`，重建网关容器。启用后，已通过网关认证的用户可在 Windows 远程桌面客户端直接填写网关可达的内网 IP 或主机名，默认使用 3389，也可填写 `主机:端口`。已登记的别名也可使用。此模式适用于允许所有网关用户访问所有内网 RDP 目标的环境。
+
+直连模式支持私有 IPv4、IPv6 ULA 和共享地址空间。网关检查 DNS 应答并核对双方的 RDP 初始协商。默认的 `registered` 模式按已登记目标及其授权表判定。`health` 的 `target_mode` 字段显示当前模式。
+
 ## 内置 ACME
 
 文件证书模式是默认值。启用 HTTP-01 时，令公开 DNS 指向网关入口，同时验证所有公布的 A 与 AAAA 记录均可到达对应入口。公网 TCP 80 必须到达容器 HTTP 验证监听。网关在 TCP 443 直接终止 TLS。先在 staging 签发，将 staging 信任链配置给网关与隔离测试客户端。每个目录的账户和证书缓存保存在 `state/acme-staging` 或 `state/acme-production`。生产签发前确认 CA 条款并明确设置 `RDGWLITE_ACME_ACCEPT_TERMS=true`。如果无法对外开放 80，可由外部 ACME 客户端执行 DNS-01，再按文件证书方式挂载。

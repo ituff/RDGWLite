@@ -23,6 +23,7 @@ type serviceStatus struct {
 	Ready       bool              `json:"ready"`
 	Draining    bool              `json:"draining"`
 	Active      int               `json:"active"`
+	TargetMode  string            `json:"target_mode"`
 	Certificate certificateHealth `json:"certificate"`
 }
 
@@ -155,7 +156,8 @@ func (g *gateway) controlHandler(c *certificates) http.Handler {
 		g.mu.Unlock()
 		cert := c.status()
 		ready := cert.Ready && !draining && g.store.db.PingContext(r.Context()) == nil
-		jsonReply(w, serviceStatus{Live: true, Ready: ready, Draining: draining, Active: total, Certificate: cert})
+		jsonReply(w, serviceStatus{Live: true, Ready: ready, Draining: draining, Active: total,
+			TargetMode: g.settings.targetMode(), Certificate: cert})
 	})
 	mux.HandleFunc("GET /sessions", func(w http.ResponseWriter, _ *http.Request) {
 		active := g.selectSessions("", "")

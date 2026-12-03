@@ -8,11 +8,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -299,6 +301,26 @@ WHERE t.name=? AND t.port=? AND NOT EXISTS (
  EXISTS (SELECT 1 FROM user_access a WHERE a.target=t.id AND a.username=u.username)
  OR EXISTS (SELECT 1 FROM group_access g JOIN members m USING(group_id)
   WHERE g.target=t.id AND m.username=u.username))`, user, alias, port, time.Now().Unix()))
+}
+
+func (s *store) directTarget(ctx context.Context, user, host string, port uint16) (target, error) {
+	var t target
+	var networks string
+	err := s.db.QueryRowContext(ctx, `
+SELECT COALESCE(t.id,''),COALESCE(t.address,''),COALESCE(t.networks,'')
+FROM users u LEFT JOIN targets t ON t.name=? AND t.port=?
+WHERE u.username=? AND u.enabled=1 AND NOT EXISTS (
+ SELECT 1 FROM login_failures f WHERE f.username=u.username AND f.locked_until>?
+)`, host, port, user, time.Now().Unix()).Scan(&t.ID, &t.Address, &networks)
+	if err != nil {
+		return target{}, err
+	}
+	if t.ID == "" {
+		address := net.JoinHostPort(host, strconv.Itoa(int(port)))
+		return target{ID: address, Address: address}, nil
+	}
+	t.Networks = strings.Split(networks, ",")
+	return t, nil
 }
 
 func (s *store) backup(ctx context.Context, path string) error {

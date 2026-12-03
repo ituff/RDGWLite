@@ -412,14 +412,7 @@ func TestProtectedTransports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	roots := x509.NewCertPool()
-	testCert(t, s, roots)
-	s.ca = s.cert
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	_, conf, _, _, err := configureCertificates(t.Context(), s, log)
-	if err != nil {
-		t.Fatal(err)
-	}
 	g := newGateway(s, database, log)
 	var dialCount atomic.Int32
 	g.dial = func(_ context.Context, network, endpoint string) (net.Conn, error) {
@@ -431,19 +424,7 @@ func TestProtectedTransports(t *testing.T) {
 		go func() { defer right.Close(); io.Copy(right, right) }()
 		return left, nil
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpServer := &http.Server{Handler: g, ConnContext: tlsPeer, TLSConfig: conf, ReadHeaderTimeout: time.Second}
-	go httpServer.ServeTLS(boundedListener{listener, make(chan struct{}, s.maxClients)}, "", "")
-	t.Cleanup(func() {
-		for _, entry := range g.setDrain(true) {
-			entry.stop("test_end")
-		}
-		httpServer.Close()
-	})
-	options := wireOptions{endpoint: listener.Addr().String(), roots: roots, user: testUser, password: unitPassword}
+	options := startWireGateway(t, g)
 	for _, variant := range []struct {
 		name   string
 		modify func(*wireOptions)
@@ -552,6 +533,168 @@ func TestProtectedTransports(t *testing.T) {
 	if c, err := wireConnect(options); err == nil {
 		c.close()
 		t.Fatal("disabled user connected")
+	}
+}
+
+func startWireGateway(t *testing.T, g *gateway) wireOptions {
+	t.Helper()
+	s := g.settings
+	roots := x509.NewCertPool()
+	testCert(t, s, roots)
+	s.ca = s.cert
+	_, conf, _, _, err := configureCertificates(t.Context(), s, g.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := &http.Server{Handler: g, ConnContext: tlsPeer, TLSConfig: conf, ReadHeaderTimeout: time.Second}
+	go httpServer.ServeTLS(boundedListener{listener, make(chan struct{}, s.maxClients)}, "", "")
+	t.Cleanup(func() {
+		for _, entry := range g.setDrain(true) {
+			entry.stop("test_end")
+		}
+		httpServer.Close()
+	})
+	return wireOptions{endpoint: listener.Addr().String(), roots: roots, user: testUser, password: unitPassword}
+}
+
+func TestDirectRDPTargets(t *testing.T) {
+	database, s := newTestStore(t)
+	addTestUser(t, database, testUser, unitPassword)
+	if _, err := database.db.Exec("INSERT INTO targets VALUES ('pc','alias.test.example',3389,'10.3.0.40:3391','10.3.0.40/32')"); err != nil {
+		t.Fatal(err)
+	}
+	s.directTargets = true
+	g := newGateway(s, database, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	g.resolver = fakeResolver{netip.MustParseAddr("192.168.20.25")}
+	request := []byte{3, 0, 0, 11, 6, 0xe0, 0, 0, 0, 0, 0}
+	confirm := []byte{3, 0, 0, 11, 6, 0xd0, 0, 0, 0, 0, 0}
+	dials := make(chan string, 8)
+	g.dial = func(_ context.Context, _, endpoint string) (net.Conn, error) {
+		dials <- endpoint
+		left, right := net.Pipe()
+		go func() {
+			defer right.Close()
+			body := make([]byte, len(request))
+			if _, err := io.ReadFull(right, body); err != nil || !bytes.Equal(body, request) {
+				return
+			}
+			if _, err := right.Write(confirm); err == nil {
+				_, _ = io.Copy(right, right)
+			}
+		}()
+		return left, nil
+	}
+	options := startWireGateway(t, g)
+	for _, scenario := range []struct {
+		host, transport, want string
+		port                  uint16
+	}{
+		{"10.9.8.7", "dual_http", "10.9.8.7:3389", 0},
+		{"workstation.test.example", "websocket", "192.168.20.25:7389", 7389},
+		{"[fd00::12]", "websocket", "[fd00::12]:3389", 3389},
+		{"alias.test.example", "dual_http", "10.3.0.40:3391", 3389},
+	} {
+		t.Run(scenario.host, func(t *testing.T) {
+			options.mode = scenario.transport
+			c, err := wireConnect(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.close()
+			if result, err := c.open(scenario.host, scenario.port); err != nil || result != rdgSuccess {
+				t.Fatalf("open returned %x: %v", result, err)
+			}
+			if got := <-dials; got != scenario.want {
+				t.Fatalf("dialed %s, want %s", got, scenario.want)
+			}
+			for _, fragment := range [][]byte{request[:3], request[3:8], request[8:]} {
+				data := byteOrder.AppendUint16(nil, uint16(len(fragment)))
+				if err := c.wr(packet(rdgData, append(data, fragment...))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if body, err := readWire(c.rd, rdgData); err != nil || len(body) < 2 || !bytes.Equal(body[2:], confirm) {
+				t.Fatalf("RDP confirmation failed: %x %v", body, err)
+			}
+			if err := c.echo([]byte("post-negotiation data")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	options.mode = "websocket"
+	for _, host := range []string{"203.0.113.8", "127.0.0.1", "169.254.169.254", "100.100.100.200"} {
+		c, err := wireConnect(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := c.open(host, 3389)
+		c.close()
+		if err != nil || result != rdgAccessDenied || len(dials) != 0 {
+			t.Fatalf("protected destination %s returned %x: %v", host, result, err)
+		}
+	}
+	t.Run("non-RDP data", func(t *testing.T) {
+		c, err := wireConnect(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.close()
+		if result, err := c.open("10.9.8.7", 3389); err != nil || result != rdgSuccess {
+			t.Fatalf("open returned %x: %v", result, err)
+		}
+		<-dials
+		if err := c.echo([]byte("not an RDP request")); err == nil {
+			t.Fatal("the direct channel forwarded non-RDP data")
+		}
+	})
+	c, err := wireConnect(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	if err := database.change(t.Context(), "UPDATE users SET enabled=0 WHERE username=?", testUser); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := c.open("10.9.8.7", 3389); err != nil || result != rdgAccessDenied || len(dials) != 0 {
+		t.Fatalf("disabled account's channel returned %x: %v", result, err)
+	}
+}
+
+func TestDirectRDPDevice(t *testing.T) {
+	address := os.Getenv("RDGWLITE_TEST_DIRECT_ADDRESS")
+	if address == "" {
+		t.Skip("no RDP device configured")
+	}
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := parsePort(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, s := newTestStore(t)
+	addTestUser(t, database, testUser, unitPassword)
+	s.directTargets = true
+	g := newGateway(s, database, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	client, err := wireConnect(startWireGateway(t, g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.close()
+	if result, err := client.open(host, port); err != nil || result != rdgSuccess {
+		t.Fatalf("direct channel returned %x: %v", result, err)
+	}
+	request := []byte{3, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 11, 0, 0, 0}
+	data := byteOrder.AppendUint16(nil, uint16(len(request)))
+	confirm, err := client.exchange(rdgData, rdgData, append(data, request...))
+	if err != nil || len(confirm) < 13 || int(byteOrder.Uint16(confirm)) != len(confirm)-2 ||
+		rdpInitiationLength(confirm[2:], 0xd0) != len(confirm)-2 {
+		t.Fatalf("RDP device did not complete X.224 negotiation: %v", err)
 	}
 }
 

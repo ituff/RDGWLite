@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"net"
 	"slices"
@@ -59,6 +60,7 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 	state := rdgHandshake
 	var destination net.Conn
 	var idleCapability bool
+	var firstRDP []byte
 	for {
 		if _, err := io.ReadFull(in, header); err != nil {
 			return
@@ -142,16 +144,51 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 				return
 			}
 			s.touch()
-			go s.fromTarget(destination, send)
+			if s.g.settings.directTargets {
+				firstRDP = make([]byte, 0, 260)
+			} else {
+				go s.fromTarget(destination, send)
+			}
 			state = rdgData
 		case rdgData:
 			if len(payload) < 2 || int(byteOrder.Uint16(payload)) != len(payload)-2 {
 				reason = "invalid_data"
 				return
 			}
-			if len(payload) > 2 {
-				destination.SetWriteDeadline(time.Now().Add(ioTimeout))
-				if err := writeAll(destination, payload[2:]); err != nil {
+			data := payload[2:]
+			destination.SetWriteDeadline(time.Now().Add(ioTimeout))
+			if firstRDP != nil {
+				if len(firstRDP) < 7 {
+					n := min(7-len(firstRDP), len(data))
+					firstRDP, data = append(firstRDP, data[:n]...), data[n:]
+				}
+				if len(firstRDP) < 7 {
+					continue
+				}
+				length := rdpInitiationLength(firstRDP, 0xe0)
+				if length == 0 {
+					reason = "invalid_rdp_request"
+					return
+				}
+				n := min(length-len(firstRDP), len(data))
+				firstRDP, data = append(firstRDP, data[:n]...), data[n:]
+				if len(firstRDP) != length {
+					continue
+				}
+				confirm, err := confirmRDP(destination, firstRDP)
+				if err != nil {
+					reason = "rdp_negotiation_failed"
+					return
+				}
+				if err := send(rdgData, confirm); err != nil {
+					return
+				}
+				firstRDP = nil
+				go s.fromTarget(destination, send)
+				s.touch()
+			}
+			if len(data) != 0 {
+				if err := writeAll(destination, data); err != nil {
 					reason = "target_write_failed"
 					return
 				}
@@ -177,6 +214,40 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 	}
 }
 
+// Both X.224 connection PDUs use a TPKT header followed by the X.224 length and code.
+func rdpInitiationLength(header []byte, code byte) int {
+	if header[0] == 3 && header[1] == 0 && header[5] == code && header[4] >= 6 {
+		length := int(binary.BigEndian.Uint16(header[2:4]))
+		if length == int(header[4])+5 {
+			return length
+		}
+	}
+	return 0
+}
+
+func confirmRDP(conn net.Conn, request []byte) ([]byte, error) {
+	if err := writeAll(conn, request); err != nil {
+		return nil, err
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(ioTimeout)); err != nil {
+		return nil, err
+	}
+	defer conn.SetReadDeadline(time.Time{})
+	var header [7]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return nil, err
+	}
+	length := rdpInitiationLength(header[:], 0xd0)
+	if length == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	response := make([]byte, length+2)
+	put16(response, uint16(length))
+	copy(response[2:], header[:])
+	_, err := io.ReadFull(conn, response[2+len(header):])
+	return response, err
+}
+
 func channelTarget(payload []byte) (string, uint16, bool) {
 	if len(payload) < 10 || payload[0] != 1 || payload[1] != 0 || byteOrder.Uint16(payload[4:]) != 3 {
 		return "", 0, false
@@ -187,7 +258,7 @@ func channelTarget(payload []byte) (string, uint16, bool) {
 		return "", 0, false
 	}
 	name, valid := fromUTF16(payload[8 : len(payload)-2])
-	canonical, err := dnsName(name, false)
+	canonical, err := targetHost(name)
 	port := byteOrder.Uint16(payload[2:])
 	if port == 0 {
 		port = 3389
@@ -209,17 +280,21 @@ func (s *session) openTarget(name string, port uint16) (net.Conn, uint32) {
 	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 	defer cancel()
 	g := s.g
-	t, err := g.store.authorizedTarget(ctx, s.user, name, port)
+	loadTarget := g.store.authorizedTarget
+	if g.settings.directTargets {
+		loadTarget = g.store.directTarget
+	}
+	t, err := loadTarget(ctx, s.user, name, port)
 	if err != nil {
 		g.event("authorization", s.id, s.source, s.user, name, "denied", 0)
 		return nil, rdgAccessDenied
 	}
-	endpoints, err := t.resolve(ctx, g.resolver)
+	endpoints, err := t.resolvePolicy(ctx, g.resolver, g.settings.directTargets)
 	if err != nil {
 		g.event("authorization", s.id, s.source, s.user, t.ID, "denied_target_address", 0)
 		return nil, rdgAccessDenied
 	}
-	fresh, err := g.store.authorizedTarget(ctx, s.user, name, port)
+	fresh, err := loadTarget(ctx, s.user, name, port)
 	if err != nil || fresh.ID != t.ID || fresh.Address != t.Address || !slices.Equal(fresh.Networks, t.Networks) {
 		g.event("authorization", s.id, s.source, s.user, t.ID, "denied_policy_changed", 0)
 		return nil, rdgAccessDenied
