@@ -1,0 +1,17 @@
+{
+  "gateway": "rdgw.example.net",
+  "bind_ip": "127.0.0.1",
+  "https_port": 8443,
+  "certificate": {
+    "mode": "files",
+    "fullchain": "/path/on/server/fullchain.pem",
+    "private_key": "/path/on/server/privkey.pem"
+  },
+  "account": "alice",
+  "target": {
+    "id": "pc01",
+    "name": "pc01.corp.example",
+    "host": "10.20.30.11",
+    "port": 3389
+  }
+}

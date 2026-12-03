@@ -6,6 +6,8 @@ RDGWLite 是单容器远程桌面网关。网关使用独立的本地账号验�
 
 ## Docker 部署
 
+希望由 AI Agent 收集配置、通过 SSH 自动部署并导出 `.rdp` 时，使用 [AI 部署指南](DEPLOY_WITH_AI.md)。
+
 准备 Linux amd64、Docker Compose、客户端可解析的网关域名，以及具有受信证书、启用 NLA 的内网 Windows 目标。先复制 `.env.example` 成 `.env` 并填写 `RDGWLITE_GATEWAY`。Compose 默认绑定宿主机回环地址。连接外部客户端时，配置测试网接口及来源防火墙规则。主机或上游防火墙的出站 ACL 只允许容器连接指定的 RDP 网段和端口，以及配置需要的 DNS 与 ACME HTTPS。
 
 ```bash
