@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -31,6 +32,24 @@ CREATE TABLE IF NOT EXISTS user_access (username TEXT NOT NULL REFERENCES users 
 CREATE TABLE IF NOT EXISTS group_access (group_id TEXT NOT NULL REFERENCES groups ON DELETE CASCADE,
  target TEXT NOT NULL REFERENCES targets ON DELETE CASCADE, PRIMARY KEY(group_id,target)) STRICT;
 `
+
+const loginSchema = `
+CREATE TABLE login_failures (
+ username TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE,
+ failures INTEGER NOT NULL, window_start INTEGER NOT NULL, locked_until INTEGER NOT NULL
+) STRICT;
+CREATE TRIGGER clear_login_failures_on_password_change AFTER UPDATE OF secret ON users
+BEGIN
+ DELETE FROM login_failures WHERE username=NEW.username;
+END;
+PRAGMA user_version=2;
+`
+
+const (
+	passwordFailureLimit  = 5
+	passwordFailureWindow = 10 * time.Minute
+	passwordLockDuration  = 15 * time.Minute
+)
 
 type store struct {
 	db   *sql.DB
@@ -118,7 +137,7 @@ func (s *store) initialize(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return errors.New("database schema is newer than this binary")
 	}
 	if version == 0 {
@@ -160,7 +179,9 @@ func (s *store) initialize(ctx context.Context) error {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=1"); err != nil {
+	}
+	if version < 2 {
+		if _, err := tx.ExecContext(ctx, loginSchema); err != nil {
 			return err
 		}
 	}
@@ -204,22 +225,80 @@ func (s *store) unseal(user string, blob []byte, version byte) ([]byte, error) {
 	return secret, nil
 }
 
-func (s *store) hash(ctx context.Context, user string) ([]byte, error) {
-	var value []byte
-	if err := s.db.QueryRowContext(ctx, "SELECT secret FROM users WHERE username=? AND enabled=1", user).Scan(&value); err != nil {
-		return nil, err
+func (s *store) checkPassword(ctx context.Context, user string, now time.Time,
+	verify func([]byte) ntVerification,
+) (allowed bool, newlyLockedUntil time.Time, err error) {
+	// The immediate transaction orders verification and updates against concurrent
+	// attempts, password changes and administrative disable or unlock.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, time.Time{}, err
 	}
-	return s.unseal(user, value, 2)
+	defer tx.Rollback()
+	var value []byte
+	var failures int
+	var windowStart, lockedUntil int64
+	err = tx.QueryRowContext(ctx, `
+SELECT u.secret, COALESCE(f.failures,0), COALESCE(f.window_start,0), COALESCE(f.locked_until,0)
+FROM users u LEFT JOIN login_failures f USING(username)
+WHERE u.username=? AND u.enabled=1`, user).Scan(&value, &failures, &windowStart, &lockedUntil)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && lockedUntil > now.Unix()) {
+		verify(make([]byte, 16))
+		return false, time.Time{}, nil
+	}
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	hash, err := s.unseal(user, value, 2)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	defer clear(hash)
+	switch verify(hash) {
+	case ntVerified:
+		if failures == 0 {
+			return true, time.Time{}, nil
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM login_failures WHERE username=?", user); err != nil {
+			return false, time.Time{}, err
+		}
+		err := tx.Commit()
+		return err == nil, time.Time{}, err
+	case ntBadPassword:
+		if failures == 0 || lockedUntil != 0 || !now.Before(time.Unix(windowStart, 0).Add(passwordFailureWindow)) {
+			failures, windowStart = 0, now.Unix()
+		}
+		failures++
+		lockedUntil = 0
+		if failures >= passwordFailureLimit {
+			newlyLockedUntil = now.Add(passwordLockDuration).UTC().Truncate(time.Second)
+			lockedUntil = newlyLockedUntil.Unix()
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO login_failures(username, failures, window_start, locked_until) VALUES(?,?,?,?)
+ON CONFLICT(username) DO UPDATE SET failures=excluded.failures,
+window_start=excluded.window_start, locked_until=excluded.locked_until`, user, failures, windowStart, lockedUntil); err != nil {
+			return false, time.Time{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, time.Time{}, err
+		}
+		return false, newlyLockedUntil, nil
+	default:
+		return false, time.Time{}, nil
+	}
 }
 
 func (s *store) authorizedTarget(ctx context.Context, user, alias string, port uint16) (target, error) {
 	return scanTarget(s.db.QueryRowContext(ctx, `
 SELECT t.id,t.name,t.port,t.address,t.networks
 FROM targets AS t JOIN users AS u ON u.username=? AND u.enabled=1
-WHERE t.name=? AND t.port=? AND (
+WHERE t.name=? AND t.port=? AND NOT EXISTS (
+ SELECT 1 FROM login_failures f WHERE f.username=u.username AND f.locked_until>?
+) AND (
  EXISTS (SELECT 1 FROM user_access a WHERE a.target=t.id AND a.username=u.username)
  OR EXISTS (SELECT 1 FROM group_access g JOIN members m USING(group_id)
-  WHERE g.target=t.id AND m.username=u.username))`, user, alias, port))
+  WHERE g.target=t.id AND m.username=u.username))`, user, alias, port, time.Now().Unix()))
 }
 
 func (s *store) backup(ctx context.Context, path string) error {

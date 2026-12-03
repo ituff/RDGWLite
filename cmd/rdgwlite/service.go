@@ -59,8 +59,9 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		defer httpListener.Close()
 	}
 
+	// mstsc can take about 21 seconds after TLS to send its first RDG request.
 	gwServer := &http.Server{Handler: g, TLSConfig: tlsConfig, ConnContext: tlsPeer,
-		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: setupTimeout, MaxHeaderBytes: 16 << 10,
+		ReadHeaderTimeout: 35 * time.Second, IdleTimeout: setupTimeout, MaxHeaderBytes: 16 << 10,
 		WriteTimeout: 15 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		Protocols: &http.Protocols{}}
 	gwServer.Protocols.SetHTTP1(true)

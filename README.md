@@ -39,6 +39,8 @@ docker compose exec gateway rdgwlite doctor
 
 组授权使用 `group add operators`、`group member add operators alice` 和 `access grant --group operators --target pc01`。密码通过交互式终端输入。使用 `user passwd alice` 轮换网关密码，使用 `user disable alice` 撤销新会话访问权限。现有隧道可以用 `session list` 查看，用 `session terminate ID` 或 `session terminate --user alice` 中止。目标主机上的 Windows 会话由目标策略处理。
 
+从一次网关密码错误起的 10 分钟内，同一账号累计输错 5 次便锁定 15 分钟。成功认证会清除失败次数。锁定期间的新登录统一得到认证失败，重复尝试不会延长锁定。已建立的远程桌面会话可以继续使用。锁定状态保存在 SQLite 中，重启后仍有效。管理员可用 `user list` 查看 `locked_until`（UTC），用 `user unlock alice` 提前解锁。轮换密码也会清除锁定。手动禁用的账号仍需 `user enable alice` 才能恢复。
+
 Windows 用户打开导出的 `.rdp`，或在远程桌面客户端中手动设置网关和目标。关闭网关凭据复用。网关提示输入 RDGWLite 账号，目标提示输入独立的 Windows 账号。在企业阻断出站 NTLM 的环境中，需按所在组织策略确认网关认证可用性。公开兼容性声明以实机通过的版本为准。
 
 ## 内置 ACME

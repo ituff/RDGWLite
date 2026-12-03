@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
@@ -245,45 +244,55 @@ func ntAttributes(data []byte) (map[uint16][]byte, bool) {
 	return nil, false
 }
 
-func verifyNTResponse(ctx context.Context, c *ntChallenge, data []byte, a ntResponse,
-	binding []byte, requireBinding bool, getHash func(context.Context, string) ([]byte, error),
-) bool {
+type ntVerification uint8
+
+const (
+	ntRejected ntVerification = iota
+	ntBadPassword
+	ntVerified
+)
+
+func verifyNTResponse(c *ntChallenge, data []byte, a ntResponse, binding []byte, requireBinding bool, hash []byte) ntVerification {
 	if !time.Now().Before(c.expires) {
-		return false
+		return ntRejected
 	}
 	zero := make([]byte, 16)
 	hasBinding := len(a.binding) == 16 && subtle.ConstantTimeCompare(a.binding, zero) != 1
 	if (requireBinding && (!hasBinding || a.mic == nil)) || (hasBinding && !hmac.Equal(a.binding, binding)) {
-		return false
+		return ntRejected
 	}
-	hash, err := getHash(ctx, a.username)
-	if err != nil {
-		hash = zero
-	}
-	defer clear(hash)
 	responseKey := ntMAC(hash, utf16LE(strings.ToUpper(a.principal)+a.domain))
 	defer clear(responseKey)
 	expected := ntMAC(responseKey, c.challenge[24:32], a.blob)
-	valid := hmac.Equal(a.proof, expected)
+	proofMatches := hmac.Equal(a.proof, expected)
+	micMatches := true
 	if a.mic != nil {
 		sessionKey := ntMAC(responseKey, a.proof)
 		defer clear(sessionKey)
 		if c.flags&ntKey != 0 {
 			if len(a.encrypted) != 16 {
-				return false
+				return ntRejected
 			}
 			cipher, err := rc4.NewCipher(sessionKey)
 			if err != nil {
-				return false
+				return ntRejected
 			}
 			cipher.XORKeyStream(sessionKey, a.encrypted)
 		} else if len(a.encrypted) != 0 {
-			return false
+			return ntRejected
 		}
 		mic := ntMAC(sessionKey, c.negotiate, c.challenge, data[:a.micOffset], zero, data[a.micOffset+16:])
-		valid = hmac.Equal(a.mic, mic) && valid
+		micMatches = hmac.Equal(a.mic, mic)
 	}
-	return valid && err == nil
+	// An incorrect password also produces a different MIC. An incorrect MIC
+	// with a valid password proof is a protocol failure, not a password failure.
+	if !proofMatches {
+		return ntBadPassword
+	}
+	if !micMatches {
+		return ntRejected
+	}
+	return ntVerified
 }
 
 type spnegoInit struct {

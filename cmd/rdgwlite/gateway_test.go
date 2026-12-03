@@ -452,7 +452,6 @@ func TestProtectedTransports(t *testing.T) {
 		{"wrong mic", func(o *wireOptions) { o.badMIC = true }},
 		{"wrong channel binding", func(o *wireOptions) { o.badBinding = true }},
 		{"missing channel binding", func(o *wireOptions) { o.omitBinding = true }},
-		{"different IN identity", func(o *wireOptions) { o.owner = "bob"; o.ownerPassword = unitPassword }},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			opts := options
@@ -463,6 +462,18 @@ func TestProtectedTransports(t *testing.T) {
 			}
 		})
 	}
+	var failures int
+	if err := database.db.QueryRow("SELECT failures FROM login_failures WHERE username=?", testUser).Scan(&failures); err != nil || failures != 1 {
+		t.Fatalf("expected only the incorrect password to count: failures=%d err=%v", failures, err)
+	}
+	t.Run("different IN identity", func(t *testing.T) {
+		opts := options
+		opts.owner, opts.ownerPassword = "bob", unitPassword
+		if client, err := wireConnect(opts); err == nil {
+			client.close()
+			t.Fatal("different IN identity was accepted")
+		}
+	})
 	for _, transport := range []string{"dual_http", "websocket"} {
 		t.Run(transport, func(t *testing.T) {
 			opts := options
@@ -509,12 +520,50 @@ func TestProtectedTransports(t *testing.T) {
 	if count := dialCount.Load(); count != 2 {
 		t.Fatalf("expected exactly 2 target dials, got %d", count)
 	}
+	t.Run("account lockout across transports", func(t *testing.T) {
+		opts := options
+		for i := range passwordFailureLimit {
+			opts.mode = "websocket"
+			if i%2 == 0 {
+				opts.mode = "dual_http"
+			}
+			opts.password = "wrong"
+			expectDenied(t, opts)
+		}
+		expectDenied(t, options)
+		opts.user, opts.password = "bob", unitPassword
+		client, err := wireConnect(opts)
+		if err != nil {
+			t.Fatalf("another account was affected: %v", err)
+		}
+		client.close()
+		if err := usersCommand(t.Context(), database, []string{"unlock", testUser}); err != nil {
+			t.Fatal(err)
+		}
+		client, err = wireConnect(options)
+		if err != nil {
+			t.Fatalf("unlocked account could not authenticate: %v", err)
+		}
+		client.close()
+	})
 	if err := database.change(t.Context(), "UPDATE users SET enabled=0 WHERE username=?", testUser); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := wireConnect(options); err == nil {
 		c.close()
 		t.Fatal("disabled user connected")
+	}
+}
+
+func expectDenied(t *testing.T, opts wireOptions) {
+	t.Helper()
+	client, err := wireConnect(opts)
+	if err == nil {
+		client.close()
+		t.Fatal("unexpected successful authentication")
+	}
+	if !strings.Contains(err.Error(), "HTTP 401") {
+		t.Fatalf("expected the generic authentication denial: %v", err)
 	}
 }
 
@@ -598,8 +647,8 @@ func TestHashAndBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovered.db.Close()
-	hash, err := recovered.hash(t.Context(), testUser)
-	if err != nil || !bytes.Equal(hash, ntPasswordHash(unitPassword)) {
+	allowed, _, err := recovered.checkPassword(t.Context(), testUser, time.Now(), verifyTestPassword)
+	if err != nil || !allowed {
 		t.Fatalf("restore failed: %v", err)
 	}
 }
@@ -633,7 +682,8 @@ func TestLegacyCredentialMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := legacy.Exec("PRAGMA user_version=0; INSERT INTO users VALUES('alice',?,0)", record); err != nil {
+	if _, err := legacy.Exec(`DROP TRIGGER clear_login_failures_on_password_change;
+ DROP TABLE login_failures; PRAGMA user_version=0; INSERT INTO users VALUES('alice',?,0)`, record); err != nil {
 		legacy.Close()
 		t.Fatal(err)
 	}
@@ -647,16 +697,23 @@ func TestLegacyCredentialMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer migrated.db.Close()
-	if _, err := migrated.hash(t.Context(), testUser); err != sql.ErrNoRows {
+	if allowed, _, err := migrated.checkPassword(t.Context(), testUser, time.Now(), verifyTestPassword); err != nil || allowed {
 		t.Fatalf("disabled state did not survive migration: %v", err)
 	}
 	if err := migrated.change(t.Context(), "UPDATE users SET enabled=1 WHERE username=?", testUser); err != nil {
 		t.Fatal(err)
 	}
-	hash, err := migrated.hash(t.Context(), testUser)
-	if err != nil || !bytes.Equal(hash, ntPasswordHash(unitPassword)) {
+	allowed, _, err := migrated.checkPassword(t.Context(), testUser, time.Now(), verifyTestPassword)
+	if err != nil || !allowed {
 		t.Fatalf("legacy credential did not migrate: %v", err)
 	}
+}
+
+func verifyTestPassword(hash []byte) ntVerification {
+	if bytes.Equal(hash, ntPasswordHash(unitPassword)) {
+		return ntVerified
+	}
+	return ntBadPassword
 }
 
 func TestSessionTimeoutAndQuota(t *testing.T) {

@@ -27,7 +27,7 @@ import (
 const release = "0.1.0-rc.1"
 
 const usage = `rdgwlite serve | version | keygen PATH | health [--live] | doctor [--probe]
-rdgwlite user add|passwd|enable|disable NAME | user list
+rdgwlite user add|passwd|enable|disable|unlock NAME | user list
 rdgwlite group add|remove NAME | group list | group member add|remove GROUP USER
 rdgwlite target add ID --name ALIAS --address HOST:PORT [--port 3389] [--networks CIDR,CIDR]
 rdgwlite target list | target remove ID | rdp export ID
@@ -210,10 +210,12 @@ func (s *store) list(ctx context.Context, query string) error {
 
 func usersCommand(ctx context.Context, s *store, args []string) error {
 	if len(args) == 1 && args[0] == "list" {
-		return s.list(ctx, "SELECT username,enabled FROM users ORDER BY username")
+		return s.list(ctx, `SELECT u.username,u.enabled,
+ CASE WHEN f.locked_until>unixepoch() THEN strftime('%Y-%m-%dT%H:%M:%SZ',f.locked_until,'unixepoch') END AS locked_until
+ FROM users u LEFT JOIN login_failures f USING(username) ORDER BY u.username`)
 	}
 	if len(args) != 2 {
-		return errors.New("use user add|passwd|enable|disable NAME or user list")
+		return errors.New("use user add|passwd|enable|disable|unlock NAME or user list")
 	}
 	user, err := identifier(args[1])
 	if err != nil {
@@ -236,6 +238,9 @@ func usersCommand(ctx context.Context, s *store, args []string) error {
 		return s.change(ctx, "UPDATE users SET secret=? WHERE username=?", secret, user)
 	case "enable", "disable":
 		return s.change(ctx, "UPDATE users SET enabled=? WHERE username=?", args[0] == "enable", user)
+	case "unlock":
+		_, err := s.db.ExecContext(ctx, "DELETE FROM login_failures WHERE username=?", user)
+		return err
 	default:
 		return errors.New("unknown user command")
 	}

@@ -255,15 +255,26 @@ func (g *gateway) authenticate(w http.ResponseWriter, r *http.Request, p *peer, 
 	var response ntResponse
 	if challenge != nil && p.method == r.Method && p.guid == guid && p.scheme == scheme {
 		response, err = parseNTResponse(message, challenge)
-		if err == nil && g.rates.take("account:"+response.username, 160) &&
-			verifyNTResponse(r.Context(), challenge, message, response, p.binding, g.settings.requireCBT, g.store.hash) {
-			p.user, p.authExpires = response.username, now.Add(setupTimeout)
-			g.event("authentication", guid, src, p.user, "", "allowed:"+scheme, 0)
-			final := ""
-			if scheme == "spnego" {
-				final = "Negotiate " + base64.StdEncoding.EncodeToString(wrapSPNEGO(nil))
+		if err == nil && g.rates.take("account:"+response.username, 160) {
+			allowed, lockedUntil, err := g.store.checkPassword(r.Context(), response.username, now, func(hash []byte) ntVerification {
+				return verifyNTResponse(challenge, message, response, p.binding, g.settings.requireCBT, hash)
+			})
+			if err != nil {
+				g.log.Warn("password_check_error", "event", "password_check_error", "error", err)
 			}
-			return p.user, final
+			if !lockedUntil.IsZero() {
+				g.log.Warn("account_locked", "event", "account_locked", "id", guid,
+					"source_ip", src, "user", response.username, "locked_until", lockedUntil)
+			}
+			if allowed {
+				p.user, p.authExpires = response.username, now.Add(setupTimeout)
+				g.event("authentication", guid, src, p.user, "", "allowed:"+scheme, 0)
+				final := ""
+				if scheme == "spnego" {
+					final = "Negotiate " + base64.StdEncoding.EncodeToString(wrapSPNEGO(nil))
+				}
+				return p.user, final
+			}
 		}
 	}
 	g.event("authentication", guid, src, response.username, "", "denied", 0)
