@@ -69,7 +69,7 @@ python3 scripts/deploy.py --instance "$HOME/rdgwlite-instance" --config "$HOME/r
 python3 scripts/deploy.py --instance "$HOME/rdgwlite-instance" --config "$HOME/rdgwlite-deployment.local" --step finish
 ```
 
-有用户可操作的终端时，可以用 `--step all` 一次完成这三步。失败后可用相同配置重跑相应步骤。实例会保留账户数据库和加密密钥。要更改已有实例的配置，请先备份并按 [运维说明](README.md#备份迁移和回滚) 做迁移。
+有用户可操作的终端时，可以用 `--step all` 一次完成这三步。失败后可用相同配置重跑相应步骤。更改已有实例前，用 `rdgwlite backup` 导出 SQLite 副本，并保存对应的加密密钥、配置和证书。迁移后用 `doctor --probe` 验证实例。
 
 ## 验收
 

@@ -2,6 +2,8 @@
 
 [中文](#中文) · [English](#english) · [Releases](https://github.com/ituff/RDGWLite/releases) · [GPLv3](LICENSE)
 
+[中文 Agent 提示词](#中文-agent-部署提示词) · [English Agent prompt](#agent-deployment-prompt)
+
 ![RDGWLite 的 LuCI 网关设置、账号管理及关于页面 / RDGWLite gateway settings, user management and About in LuCI](docs/images/luci.png)
 
 ## 中文
@@ -12,8 +14,6 @@ RDGWLite 是轻量的远程桌面网关。Windows 原生远程桌面客户端可
 - 提供 Docker 镜像，以及网关和管理界面合一的 OpenWrt/iStoreOS LuCI 安装包。
 - 支持手动 PEM 证书、Let’s Encrypt HTTP-01，以及 LuCI 中无需开放 80 端口的 Cloudflare DNS-01 自动签发和续期。
 - 账号、目标和授权保存在 SQLite。网关凭据使用单独的密钥加密。账号、成员及授权变更提交后对新会话生效。
-
-Linux amd64 的验收范围见 [测试记录](TESTING.md)。
 
 ## OpenWrt 和 iStoreOS
 
@@ -105,44 +105,6 @@ docker compose -f compose.yaml -f compose.acme.yaml exec gateway rdgwlite health
 
 Compose 用 `health --live` 检查进程，普通 `health` 同时检查证书是否有效、数据库连接和是否正在排空。签发、换证和到期状态可通过 JSON 日志及健康输出检查。TLS 文件模式日志包含失败原因和生效的到期时间。
 
-## 备份、迁移和回滚
-
-```bash
-docker compose exec gateway rdgwlite backup /var/lib/rdgwlite/backup.sqlite
-```
-
-备份通过 SQLite `VACUUM INTO` 生成一致性副本，目标路径需要不存在。分别加密备份数据库与只读密钥。ACME 部署另外备份持久化缓存目录。恢复时停止容器，在新数据目录安装备份文件为 `accounts.sqlite`，由 UID 1001 持有，权限为 `0600`。还原对应的密钥与证书，验证后再启动。替换原数据目录前保存旧目录及其 SQLite 日志文件。用 `doctor` 和独立测试账号做恢复验证。
-
-升级之前先运行 `session drain`，用 `session list` 确认活动会话已退出，再备份并重建容器。取消排空用 `session resume`。首次打开旧 `lab.2` 数据库时，程序在一个事务中将加密密码转换为加密 NT 哈希。迁移前保留旧数据库及密钥的副本。新实例需要重新登记目标和显式授予用户或组权限。回滚到旧版时使用升级前的数据库副本及原始部署配置。
-
-镜像的默认约束为固定 UID 1001、只读根文件系统、移除全部 capabilities、CPU 1 核及内存上限 256 MiB。管理 socket 随服务启动，仅供容器运维使用。数据和证书通过宿主机目录持久化。审计日志写到标准输出，由 Docker 日志驱动轮转。发行镜像的依赖许可见 [第三方声明](THIRD-PARTY.md)。
-
-## 源码与隔离验收
-
-```bash
-go test ./...
-go vet ./...
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/rdgwlite ./cmd/rdgwlite
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -trimpath -o bin/rdgwlite-test ./cmd/rdgwlite
-```
-
-`scripts/lab.py` 在专用 Linux 测试目录运行 Compose、配置私有 CA 与随机临时账号，并在独立 Docker 网络内启动 TCP 回显目标。脚本依赖 Docker、Compose、Python 3、OpenSSL 和本机的无交互 sudo，用于设置测试文件和容器 UID。测试使用预建镜像 `rdgwlite:0.1.0-rc.1`，监听 `127.0.0.1:24443`。测试配置保存在指定目录，另外保存了仅用于复测的随机账号密码。完成后供自动化复测和负载运行。
-
-```bash
-python3 scripts/lab.py ~/rdgwlite/rc-lab ./bin/rdgwlite-test
-python3 scripts/lab.py ~/rdgwlite/rc-lab ./bin/rdgwlite-test --benchmark 60m
-```
-
-额外的 ACME 隔离测试可用 `bash scripts/acme-lab.sh PATH_TO_PEBBLE PATH_TO_PEBBLE_CHALLTESTSRV` 复现。脚本使用本地的 Pebble 测试 CA 和 DNS 服务，检验 HTTP-01、自动续期和缓存重启。Windows 上可运行 `scripts/windows_sspi_smoke.py`，通过受信测试 CA 和 SSH 转发对本机 SSPI 的 NTLM 通道绑定作正反验证。脚本从标准输入读取隔离环境的测试密码。 [Pebble](https://github.com/letsencrypt/pebble)
-
-离线发布可预先编译目标架构的静态 Linux 二进制，再将其与 `LICENSE`、`THIRD-PARTY.md`、`licenses/` 和 `ca-certificates.crt` 放入独立构建目录。使用 `docker build -f docker/offline.Dockerfile -t rdgwlite:local PATH_TO_CONTEXT`。
-
-产品范围、架构和验收条件见 [设计规格](DESIGN.md)。
-
-## GitHub 发布
-
-推送 `v0.1.0-rc.2` 这类版本标签后，[发布工作流](.github/workflows/release.yml) 会运行 Go 测试、构建各架构的 `.ipk`、向 GHCR 推送多架构镜像，并将 `.ipk`、Docker 归档和 `SHA256SUMS` 一起附加到 GitHub Release。首次使用 GHCR 发布后，如需允许匿名拉取，可以在 GitHub Packages 中将该镜像设为公开。
-
 ## 中文 Agent 部署提示词
 
 ```text
@@ -216,7 +178,7 @@ rdgwlite-openwrt doctor --probe
 rdgwlite-openwrt rdp export pc01 > pc01.rdp
 ```
 
-Open the exported file in Windows Remote Desktop. Use the gateway account at the gateway prompt and the Windows account at the target prompt. See the [OpenWrt guide](openwrt/README.md) for certificate and storage details, and [testing notes](TESTING.md) for verified combinations.
+Open the exported file in Windows Remote Desktop. Use the gateway account at the gateway prompt and the Windows account at the target prompt. See the [OpenWrt guide](openwrt/README.md) for certificate and storage details.
 
 ### Agent deployment prompt
 
