@@ -3,6 +3,7 @@
 !go.sum
 !cmd/
 !cmd/**
+!LICENSE
 !THIRD-PARTY.md
 !licenses/
 !licenses/**

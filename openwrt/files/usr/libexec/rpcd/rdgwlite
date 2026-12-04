@@ -1,0 +1,21 @@
+#!/bin/sh
+case "$1" in
+	list)
+		exec /usr/bin/rdgwlite openwrt rpc list
+		;;
+	call)
+		if [ "$2" = restart ]; then
+			if /etc/init.d/rdgwlite restart >/dev/null 2>&1; then
+				printf '%s\n' '{"ok":true}'
+			else
+				printf '%s\n' '{"error":"Could not restart RDGWLite. Check the system log."}'
+			fi
+			exit 0
+		fi
+		. /usr/lib/rdgwlite/openwrt.sh
+		if rdgw_prepare && rdgw_settings; then
+			exec /usr/bin/rdgwlite openwrt run-as rdgwlite openwrt rpc call "$2"
+		fi
+		printf '%s\n' '{"error":"Could not initialize RDGWLite private directories."}'
+		;;
+esac

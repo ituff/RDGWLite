@@ -1,14 +1,52 @@
-# RDGWLite 0.1.0-rc.1
+# RDGWLite 0.1.0-rc.2
 
-RDGWLite 是单容器远程桌面网关。网关使用独立的本地账号验证 NTLMv2，再按用户或组授权连接已登记的目标。NLA 和 Windows 登录发生在客户端与目标之间。Linux amd64 发布候选版的验收范围见 [测试记录](TESTING.md)。
+[中文](#中文) · [English](#english) · [Releases](https://github.com/ituff/RDGWLite/releases) · [GPLv3](LICENSE)
 
-网关支持 TLS 上的 RDGHTTP 双通道和 WebSocket，默认验证通道绑定与 NTLM MIC。管理 CLI 仅通过容器内的 SQLite 和 Unix socket 工作。账号、成员及授权变更提交后对新会话生效。凭据数据库存储 AES-GCM 加密的 NT 哈希，密钥单独挂载。
+![RDGWLite 的 LuCI 网关设置、账号管理及关于页面 / RDGWLite gateway settings, user management and About in LuCI](docs/images/luci.png)
+
+## 中文
+
+RDGWLite 是轻量的远程桌面网关。Windows 原生远程桌面客户端可通过一个 HTTPS 网关连接已登记的内网 Windows 主机。网关先用独立账号做 NTLMv2 认证，再按用户或组检查目标授权。目标主机仍使用自己的 Windows 账号和 NLA。
+
+- 支持 TLS 上的 RDGHTTP 双通道和 WebSocket，默认验证 TLS 通道绑定与 NTLM MIC。
+- 提供 Docker 镜像，以及网关和管理界面合一的 OpenWrt/iStoreOS LuCI 安装包。
+- 支持手动 PEM 证书、Let’s Encrypt HTTP-01，以及 LuCI 中无需开放 80 端口的 Cloudflare DNS-01 自动签发和续期。
+- 账号、目标和授权保存在 SQLite。网关凭据使用单独的密钥加密。账号、成员及授权变更提交后对新会话生效。
+
+Linux amd64 的验收范围见 [测试记录](TESTING.md)。
+
+## OpenWrt 和 iStoreOS
+
+在使用 `opkg` 的设备上，运行 `opkg print-architecture`，从 [GitHub Releases](https://github.com/ituff/RDGWLite/releases) 下载架构匹配的 `.ipk`，对照 `SHA256SUMS` 校验后安装。例如本项目的 x86_64 包可这样安装。
+
+```sh
+opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.2-1_x86_64.ipk
+```
+
+重新登录 LuCI 后打开 **服务 → RDGWLite**，配置网关域名、监听地址、端口和 TLS，再启用网关。在页面创建网关用户，通过 CLI 登记目标并授权。
+
+```sh
+rdgwlite-openwrt target add pc01 --name pc01.example.net --address 192.0.2.11:3389
+rdgwlite-openwrt access grant --user alice --target pc01
+rdgwlite-openwrt doctor --probe
+rdgwlite-openwrt rdp export pc01 > pc01.rdp
+```
+
+上例使用文档示例地址，部署时换成实际的目标地址。详细的 TLS、构建及安装步骤见 [OpenWrt 部署说明](openwrt/README.md)。
 
 ## Docker 部署
 
 希望由 AI Agent 收集配置、通过 SSH 自动部署并导出 `.rdp` 时，使用 [AI 部署指南](DEPLOY_WITH_AI.md)。
 
-准备 Linux amd64、Docker Compose、客户端可解析的网关域名，以及具有受信证书、启用 NLA 的内网 Windows 目标。先复制 `.env.example` 成 `.env` 并填写 `RDGWLITE_GATEWAY`。Compose 默认绑定宿主机回环地址。连接外部客户端时，配置测试网接口及来源防火墙规则。主机或上游防火墙的出站 ACL 只允许容器连接指定的 RDP 网段和端口，以及配置需要的 DNS 与 ACME HTTPS。
+从 GitHub Container Registry 拉取预构建镜像时，Docker 会按主机架构选用 `linux/amd64` 或 `linux/arm64`。
+
+```sh
+docker pull ghcr.io/ituff/rdgwlite:v0.1.0-rc.2
+```
+
+[GitHub Releases](https://github.com/ituff/RDGWLite/releases) 也提供两种架构的 Docker 镜像归档。离线使用时，下载与主机架构匹配的文件，用 `docker load -i rdgwlite-v0.1.0-rc.2-linux-amd64.tar.gz` 导入。按下文准备 `.env`、数据目录和证书，再在 `.env` 中设置 `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.0-rc.2`，执行 `docker compose up -d --no-build --pull never`。
+
+准备 Linux x86_64 或 ARM64、Docker Compose、客户端可解析的网关域名，以及具有受信证书、启用 NLA 的内网 Windows 目标。先检出对应版本，再复制 `.env.example` 成 `.env`。设置 `RDGWLITE_GATEWAY` 为网关域名，`RDGWLITE_BIND_IP` 为提供服务的 LAN 或 VPN 地址，`RDGWLITE_HTTPS_PORT` 为客户端连接的端口。Compose 默认绑定宿主机回环地址。
 
 ```bash
 cp -n .env.example .env
@@ -23,6 +61,8 @@ docker compose build
 docker compose up -d
 docker compose exec gateway rdgwlite health
 ```
+
+如果使用已拉取或已导入的 Release 镜像，将 `docker compose build` 和 `docker compose up -d` 两行替换为 `docker compose up -d --no-build --pull never`，并确保 `.env` 已设置正确的 `RDGWLITE_IMAGE`。
 
 使用私有 CA 时，把公有信任链文件放入 `certs/ca.pem`，在 `.env` 中设置 `RDGWLITE_CA_FILE=/certs/ca.pem`，并由客户端管理员将相应根证书配置到 Windows 信任库。把新证书和私钥写入挂载目录中的临时文件，再逐个原子重命名为最终文件。网关约每两秒检查一次。两者暂时不匹配时会记录告警，继续使用仍有效且已验证的旧证书。
 
@@ -42,6 +82,8 @@ docker compose exec gateway rdgwlite doctor
 组授权使用 `group add operators`、`group member add operators alice` 和 `access grant --group operators --target pc01`。密码通过交互式终端输入。使用 `user passwd alice` 轮换网关密码，使用 `user disable alice` 撤销新会话访问权限。现有隧道可以用 `session list` 查看，用 `session terminate ID` 或 `session terminate --user alice` 中止。目标主机上的 Windows 会话由目标策略处理。
 
 从一次网关密码错误起的 10 分钟内，同一账号累计输错 5 次便锁定 15 分钟。成功认证会清除失败次数。锁定期间的新登录统一得到认证失败，重复尝试不会延长锁定。已建立的远程桌面会话可以继续使用。锁定状态保存在 SQLite 中，重启后仍有效。管理员可用 `user list` 查看 `locked_until`（UTC），用 `user unlock alice` 提前解锁。轮换密码也会清除锁定。手动禁用的账号仍需 `user enable alice` 才能恢复。
+
+新增账号或改密时，网关密码须为 8–32 个 UTF-16 字符单位，不含控制字符。
 
 Windows 用户打开导出的 `.rdp`，或在远程桌面客户端中手动设置网关和目标。关闭网关凭据复用。网关提示输入 RDGWLite 账号，目标提示输入独立的 Windows 账号。在企业阻断出站 NTLM 的环境中，需按所在组织策略确认网关认证可用性。公开兼容性声明以实机通过的版本为准。
 
@@ -93,6 +135,101 @@ python3 scripts/lab.py ~/rdgwlite/rc-lab ./bin/rdgwlite-test --benchmark 60m
 
 额外的 ACME 隔离测试可用 `bash scripts/acme-lab.sh PATH_TO_PEBBLE PATH_TO_PEBBLE_CHALLTESTSRV` 复现。脚本使用本地的 Pebble 测试 CA 和 DNS 服务，检验 HTTP-01、自动续期和缓存重启。Windows 上可运行 `scripts/windows_sspi_smoke.py`，通过受信测试 CA 和 SSH 转发对本机 SSPI 的 NTLM 通道绑定作正反验证。脚本从标准输入读取隔离环境的测试密码。 [Pebble](https://github.com/letsencrypt/pebble)
 
-离线发布可预先编译静态 Linux amd64 二进制，再将其与 `THIRD-PARTY.md`、`licenses/`、部署主机受维护的系统公有 CA bundle `ca-certificates.crt` 放入独立构建目录。使用 `docker build -f docker/offline.Dockerfile -t rdgwlite:0.1.0-rc.1 PATH_TO_CONTEXT`。
+离线发布可预先编译目标架构的静态 Linux 二进制，再将其与 `LICENSE`、`THIRD-PARTY.md`、`licenses/` 和 `ca-certificates.crt` 放入独立构建目录。使用 `docker build -f docker/offline.Dockerfile -t rdgwlite:local PATH_TO_CONTEXT`。
 
 产品范围、架构和验收条件见 [设计规格](DESIGN.md)。
+
+## GitHub 发布
+
+推送 `v0.1.0-rc.2` 这类版本标签后，[发布工作流](.github/workflows/release.yml) 会运行 Go 测试、构建各架构的 `.ipk`、向 GHCR 推送多架构镜像，并将 `.ipk`、Docker 归档和 `SHA256SUMS` 一起附加到 GitHub Release。首次使用 GHCR 发布后，如需允许匿名拉取，可以在 GitHub Packages 中将该镜像设为公开。
+
+## 中文 Agent 部署提示词
+
+```text
+请按 https://github.com/ituff/RDGWLite 的 DEPLOY_WITH_AI.md 在我授权的设备上部署 RDGWLite。先确认使用 Docker 还是 OpenWrt/iStoreOS、SSH 地址和登录方式、网关域名和监听端口、TLS 方式、客户端访问路径、允许的 RDP 目标地址与端口，以及网关用户名。
+
+Docker 使用 scripts/deploy.py 的 prepare、account 和 finish。OpenWrt 按 opkg 架构选取 Release 包并核验 SHA256，在 LuCI 配置 TLS 和账号，再用 rdgwlite-openwrt 登记目标和授权。密码或 DNS API Token 由我在本机交互终端或 HTTPS LuCI 输入。已有实例先检查配置和活动会话；变更 DNS、防火墙或公网入口前先确认范围。
+
+执行 health、doctor --probe 和客户端 TLS 检查，导出可用的 .rdp 文件，报告网关认证、目标可达性和 Windows 桌面登录分别是否实测。
+```
+
+## 作者和许可
+
+Copyright © 2026 [ituff](https://github.com/ituff)。项目按 [GNU GPL v3.0](LICENSE) 发布，SPDX 标识为 `GPL-3.0-only`。第三方依赖的许可见 [THIRD-PARTY.md](THIRD-PARTY.md)。
+
+## English
+
+RDGWLite is a lightweight Remote Desktop Gateway. Windows Remote Desktop connects over HTTPS to the gateway, which authenticates a separate local gateway account over NTLMv2 and checks its permission to reach the registered Windows target. The Windows host still handles its own credentials and Network Level Authentication (NLA).
+
+- Supports dual-channel RDGHTTP and WebSocket over TLS, with channel binding and NTLM message integrity enabled by default.
+- Ships as a Docker image and as an OpenWrt/iStoreOS package with LuCI.
+- Supports PEM certificates, Let’s Encrypt HTTP-01 and Cloudflare DNS-01 in LuCI for automatic issuance and renewal without inbound port 80.
+- Stores accounts, targets and grants in SQLite, with gateway credentials encrypted using a separate key.
+
+### Deploy with Docker
+
+Use Docker Compose on Linux x86_64 or ARM64. Clone the release tag, create `.env` from the example, and set `RDGWLITE_GATEWAY`, `RDGWLITE_BIND_IP`, and `RDGWLITE_HTTPS_PORT` for the client-facing domain, host address and port. For LAN or VPN access, bind to a host address reachable by those clients.
+
+```sh
+git clone --branch v0.1.0-rc.2 https://github.com/ituff/RDGWLite.git
+cd RDGWLite
+cp .env.example .env
+sudo install -d -m 0700 -o 1001 -g 1001 state
+sudo install -d -m 0755 certs secrets
+sudo sh -c 'umask 077; set -C; openssl rand 32 > secrets/credential.key'
+sudo chown 1001:1001 secrets/credential.key
+sudo install -o 1001 -g 1001 -m 0644 /path/to/fullchain.pem certs/fullchain.pem
+sudo install -o 1001 -g 1001 -m 0600 /path/to/privkey.pem certs/privkey.pem
+docker compose build
+docker compose up -d
+docker compose exec gateway rdgwlite health
+```
+
+To use the [prebuilt image](https://github.com/ituff/RDGWLite/pkgs/container/rdgwlite), pull `ghcr.io/ituff/rdgwlite:v0.1.0-rc.2` or import the matching archive from [GitHub Releases](https://github.com/ituff/RDGWLite/releases) with `docker load -i <archive>`. Set `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.0-rc.2` in `.env` and start with `docker compose up -d --no-build --pull never`.
+
+For built-in HTTP-01, use `docker compose -f compose.yaml -f compose.acme.yaml up -d` with a public DNS name and TCP 80 reaching the gateway. Set `RDGWLITE_ACME_EMAIL` and accept the CA terms via `RDGWLITE_ACME_ACCEPT_TERMS=true`. To test with `RDGWLITE_ACME_DIRECTORY=staging`, make the staging CA trusted by the gateway via `RDGWLITE_CA_FILE` and by the test client before switching to production. Certificate-file deployments can use an external ACME client to renew certificates.
+
+Create an account, register a destination, grant access, and export the client profile. Replace the example address with the Windows machine’s actual address.
+
+```sh
+docker compose exec gateway rdgwlite user add alice
+docker compose exec gateway rdgwlite target add pc01 --name pc01.example.net --address 192.0.2.11:3389
+docker compose exec gateway rdgwlite access grant --user alice --target pc01
+docker compose exec gateway rdgwlite doctor --probe
+docker compose exec -T gateway rdgwlite rdp export pc01 > pc01.rdp
+```
+
+### Deploy with OpenWrt or iStoreOS
+
+On an `opkg`-based installation, run `opkg print-architecture` and download the matching `.ipk` from [GitHub Releases](https://github.com/ituff/RDGWLite/releases). Compare its SHA-256 digest with `SHA256SUMS` and install it on the router.
+
+```sh
+opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.2-1_x86_64.ipk
+```
+
+Log back into LuCI and open **Services → RDGWLite**. Configure the gateway name, address, port and TLS, then enable the gateway and create a user. For Cloudflare DNS-01, enter the zone ID and save an API token scoped to DNS edit for that zone through HTTPS LuCI. Register targets and grant access with `rdgwlite-openwrt`.
+
+```sh
+rdgwlite-openwrt target add pc01 --name pc01.example.net --address 192.0.2.11:3389
+rdgwlite-openwrt access grant --user alice --target pc01
+rdgwlite-openwrt doctor --probe
+rdgwlite-openwrt rdp export pc01 > pc01.rdp
+```
+
+Open the exported file in Windows Remote Desktop. Use the gateway account at the gateway prompt and the Windows account at the target prompt. See the [OpenWrt guide](openwrt/README.md) for certificate and storage details, and [testing notes](TESTING.md) for verified combinations.
+
+### Agent deployment prompt
+
+```text
+Deploy RDGWLite on a host that I authorize, following DEPLOY_WITH_AI.md in https://github.com/ituff/RDGWLite. First confirm Docker or OpenWrt/iStoreOS, the SSH host and authentication method, the gateway domain and port, the TLS mode, how clients will reach the gateway, and the approved RDP target and gateway username.
+
+On Docker, use scripts/deploy.py with prepare, account, and finish. On OpenWrt, verify the release package checksum and opkg architecture, configure TLS and the gateway account in LuCI, then register and grant access to the target with rdgwlite-openwrt. I will enter passwords and DNS API tokens in my interactive terminal or HTTPS LuCI. Check existing deployments and active sessions before changes. Confirm the scope before changing DNS, firewalls, or public ingress.
+
+Run the health and doctor --probe checks, verify client-side TLS, and deliver an .rdp file. Report gateway authentication, target reachability and Windows desktop login as separate results.
+```
+
+See the [bilingual Agent deployment guide](DEPLOY_WITH_AI.md) for the full handoff prompts.
+
+### Author and license
+
+Copyright © 2026 [ituff](https://github.com/ituff). RDGWLite is licensed under the [GNU General Public License v3.0](LICENSE), SPDX `GPL-3.0-only`. See [THIRD-PARTY.md](THIRD-PARTY.md) for dependency notices.

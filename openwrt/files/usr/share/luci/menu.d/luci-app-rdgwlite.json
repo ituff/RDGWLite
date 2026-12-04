@@ -1,0 +1,14 @@
+{
+	"admin/services/rdgwlite": {
+		"title": "RDGWLite",
+		"order": 75,
+		"action": {
+			"type": "view",
+			"path": "rdgwlite/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-rdgwlite" ],
+			"uci": { "rdgwlite": true }
+		}
+	}
+}

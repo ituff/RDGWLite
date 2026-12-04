@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 2 || ! -x $1 || ! -x $2 ]]; then
-  echo "Usage: bash scripts/acme-lab.sh PATH_TO_PEBBLE PATH_TO_PEBBLE_CHALLTESTSRV" >&2
+if [[ $# -lt 2 || $# -gt 3 || ! -x $1 || ! -x $2 || ( $# -eq 3 && $3 != --dns ) ]]; then
+  echo "Usage: bash scripts/acme-lab.sh PATH_TO_PEBBLE PATH_TO_PEBBLE_CHALLTESTSRV [--dns]" >&2
   exit 2
 fi
 pebble=$(realpath -- "$1")
 dns=$(realpath -- "$2")
+test_name=TestPebbleACME
+validity=120
+if [[ ${3:-} == --dns ]]; then
+  test_name=TestPebbleDNSACME
+  validity=24
+  export PEBBLE_AUTHZREUSE=0
+fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 scratch=$(mktemp -d)
 dns_pid=
@@ -43,7 +50,7 @@ cat > "$scratch/config.json" <<JSON
     "httpPort": 5002,
     "tlsPort": 5001,
     "externalAccountBindingRequired": false,
-    "profiles": {"default": {"description": "RDGWLite test certificate", "validityPeriod": 120}}
+    "profiles": {"default": {"description": "RDGWLite test certificate", "validityPeriod": $validity}}
   }
 }
 JSON
@@ -69,4 +76,5 @@ HTTPS_PROXY=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 \
   RDGWLITE_TEST_PEBBLE_API_CA="$scratch/api.pem" \
   RDGWLITE_TEST_PEBBLE_ROOT="$scratch/root.pem" \
   RDGWLITE_TEST_PEBBLE_CHALLENGE=127.0.0.1:5002 \
-  go test -count=1 -v -timeout 4m -run '^TestPebbleACME$' ./cmd/rdgwlite
+  RDGWLITE_TEST_PEBBLE_DNS_MANAGEMENT=127.0.0.1:8055 \
+  go test -count=1 -v -timeout 4m -run "^$test_name$" ./cmd/rdgwlite

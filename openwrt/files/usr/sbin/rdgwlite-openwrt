@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+. /usr/lib/rdgwlite/openwrt.sh
+rdgw_prepare
+rdgw_settings
+/usr/bin/rdgwlite openwrt run-as rdgwlite openwrt init-key "$RDGWLITE_KEY_FILE"
+exec /usr/bin/rdgwlite openwrt run-as rdgwlite "$@"

@@ -17,7 +17,9 @@ import (
 type settings struct {
 	host, listen, httpListen, authority string
 	state, key, cert, certKey, ca       string
+	controlSocket                       string
 	mode, acmeDirectory, acmeEmail      string
+	acmeDNSZoneID, acmeDNSToken         string
 	requireCBT, acmeTerms               bool
 	directTargets                       bool
 	maxSessions, perUser, maxClients    int
@@ -38,6 +40,7 @@ func loadSettings() (settings, error) {
 		return s, fmt.Errorf("RDGWLITE_GATEWAY: %w", err)
 	}
 	s.state = env("STATE_DIR", "/var/lib/rdgwlite")
+	s.controlSocket = env("CONTROL_SOCKET", "")
 	s.key = env("KEY_FILE", "/secrets/credential.key")
 	s.cert = env("CERT_FILE", "/certs/fullchain.pem")
 	s.certKey = env("CERT_KEY_FILE", "/certs/privkey.pem")
@@ -46,6 +49,8 @@ func loadSettings() (settings, error) {
 	s.acmeDirectory = env("ACME_DIRECTORY", "production")
 	s.acmeEmail = env("ACME_EMAIL", "")
 	s.acmeTerms = env("ACME_ACCEPT_TERMS", "false") == "true"
+	s.acmeDNSZoneID = strings.ToLower(env("ACME_DNS_ZONE_ID", ""))
+	s.acmeDNSToken = env("ACME_DNS_TOKEN_FILE", "")
 	switch env("TARGET_MODE", "registered") {
 	case "registered":
 	case "direct":
@@ -53,10 +58,19 @@ func loadSettings() (settings, error) {
 	default:
 		return s, errors.New("RDGWLITE_TARGET_MODE must be registered or direct")
 	}
-	if s.mode != "files" && s.mode != "acme" {
-		return s, errors.New("TLS mode must be files or acme")
+	switch s.mode {
+	case "files", "acme":
+	case "acme-dns":
+		if !cloudflareID.MatchString(s.acmeDNSZoneID) {
+			return s, errors.New("DNS-01 requires a 32-character Cloudflare zone ID")
+		}
+		if s.acmeDNSToken == "" {
+			return s, errors.New("DNS-01 requires a Cloudflare API token file")
+		}
+	default:
+		return s, errors.New("TLS mode must be files, acme or acme-dns")
 	}
-	if s.mode == "acme" && s.acmeDirectory != "production" && s.acmeDirectory != "staging" {
+	if s.mode != "files" && s.acmeDirectory != "production" && s.acmeDirectory != "staging" {
 		return s, errors.New("ACME directory must be production or staging")
 	}
 	s.requireCBT, err = strconv.ParseBool(env("REQUIRE_CBT", "true"))
@@ -65,7 +79,11 @@ func loadSettings() (settings, error) {
 	}
 	s.listen = env("LISTEN", ":8443")
 	s.httpListen = env("HTTP_LISTEN", ":8080")
-	for _, address := range []string{s.listen, s.httpListen} {
+	listeners := []string{s.listen}
+	if s.mode != "acme-dns" {
+		listeners = append(listeners, s.httpListen)
+	}
+	for _, address := range listeners {
 		_, p, err := net.SplitHostPort(address)
 		if err != nil {
 			return s, err
@@ -108,6 +126,9 @@ func loadSettings() (settings, error) {
 }
 
 func (s settings) controlPath() string {
+	if s.controlSocket != "" {
+		return s.controlSocket
+	}
 	return filepath.Join(s.state, "control.sock")
 }
 

@@ -216,7 +216,7 @@ class Deployment:
         if existing is None and create:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 raise ValueError("Run --step account in a user-controlled terminal (SSH with -t)")
-            print(f"Set the password for {name} (16–128 characters). Entry is hidden.", flush=True)
+            print(f"Set the password for {name} (8–32 UTF-16 code units). Entry is hidden.", flush=True)
             self.gateway("user", "add", name, interactive=True)
         elif existing is None:
             raise ValueError("The gateway account is missing. Complete --step account first.")

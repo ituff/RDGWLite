@@ -24,10 +24,10 @@ import (
 	"golang.org/x/term"
 )
 
-const release = "0.1.0-rc.1"
+var release = "0.1.0-rc.2"
 
 const usage = `rdgwlite serve | version | keygen PATH | health [--live] | doctor [--probe]
-rdgwlite user add|passwd|enable|disable|unlock NAME | user list
+rdgwlite user add|passwd|enable|disable|unlock|remove NAME | user list
 rdgwlite group add|remove NAME | group list | group member add|remove GROUP USER
 rdgwlite target add ID --name ALIAS --address HOST:PORT [--port 3389] [--networks CIDR,CIDR]
 rdgwlite target list | target remove ID | rdp export ID
@@ -56,6 +56,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) == 2 && args[0] == "keygen" {
 		return createKey(args[1])
+	}
+	if args[0] == "openwrt" {
+		return openWrtCommand(ctx, args[1:])
 	}
 	s, err := loadSettings()
 	if err != nil {
@@ -155,11 +158,14 @@ func passwordHash() ([]byte, error) {
 	if !bytes.Equal(first, confirm) {
 		return nil, errors.New("passwords differ")
 	}
-	password := string(first)
+	return validatedPasswordHash(string(first))
+}
+
+func validatedPasswordHash(password string) ([]byte, error) {
 	length := len(utf16LE(password)) / 2
-	if length < 16 || length > 128 || strings.ContainsRune(password, unicode.ReplacementChar) ||
+	if length < 8 || length > 32 || strings.ContainsRune(password, unicode.ReplacementChar) ||
 		strings.ContainsFunc(password, unicode.IsControl) {
-		return nil, errors.New("use 16–128 characters without controls")
+		return nil, errors.New("use 8–32 UTF-16 code units without control characters")
 	}
 	return ntPasswordHash(password), nil
 }
@@ -177,14 +183,22 @@ func (s *store) change(ctx context.Context, query string, args ...any) error {
 }
 
 func (s *store) list(ctx context.Context, query string) error {
-	rows, err := s.db.QueryContext(ctx, query)
+	result, err := s.queryList(ctx, query)
 	if err != nil {
 		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
+func (s *store) queryList(ctx context.Context, query string) ([]map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	columns, err := rows.Columns()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result := make([]map[string]any, 0)
 	for rows.Next() {
@@ -194,7 +208,7 @@ func (s *store) list(ctx context.Context, query string) error {
 			dest[i] = &values[i]
 		}
 		if err := rows.Scan(dest...); err != nil {
-			return err
+			return nil, err
 		}
 		row := make(map[string]any, len(columns))
 		for i, name := range columns {
@@ -202,20 +216,19 @@ func (s *store) list(ctx context.Context, query string) error {
 		}
 		result = append(result, row)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return json.NewEncoder(os.Stdout).Encode(result)
+	return result, rows.Err()
 }
+
+const listUsersQuery = `SELECT u.username,u.enabled,
+ CASE WHEN f.locked_until>unixepoch() THEN strftime('%Y-%m-%dT%H:%M:%SZ',f.locked_until,'unixepoch') END AS locked_until
+ FROM users u LEFT JOIN login_failures f USING(username) ORDER BY u.username`
 
 func usersCommand(ctx context.Context, s *store, args []string) error {
 	if len(args) == 1 && args[0] == "list" {
-		return s.list(ctx, `SELECT u.username,u.enabled,
- CASE WHEN f.locked_until>unixepoch() THEN strftime('%Y-%m-%dT%H:%M:%SZ',f.locked_until,'unixepoch') END AS locked_until
- FROM users u LEFT JOIN login_failures f USING(username) ORDER BY u.username`)
+		return s.list(ctx, listUsersQuery)
 	}
 	if len(args) != 2 {
-		return errors.New("use user add|passwd|enable|disable|unlock NAME or user list")
+		return errors.New("use user add|passwd|enable|disable|unlock|remove NAME or user list")
 	}
 	user, err := identifier(args[1])
 	if err != nil {
@@ -228,19 +241,32 @@ func usersCommand(ctx context.Context, s *store, args []string) error {
 			return err
 		}
 		defer clear(hash)
-		secret, err := s.seal(user, hash)
-		if err != nil {
-			return err
-		}
-		if args[0] == "add" {
-			return s.change(ctx, "INSERT INTO users(username,secret,enabled) VALUES(?,?,1)", user, secret)
-		}
-		return s.change(ctx, "UPDATE users SET secret=? WHERE username=?", secret, user)
+		return s.setUserPassword(ctx, user, hash, args[0] == "add")
+	default:
+		return s.changeUser(ctx, args[0], user)
+	}
+}
+
+func (s *store) setUserPassword(ctx context.Context, user string, hash []byte, create bool) error {
+	secret, err := s.seal(user, hash)
+	if err != nil {
+		return err
+	}
+	if create {
+		return s.change(ctx, "INSERT INTO users(username,secret,enabled) VALUES(?,?,1)", user, secret)
+	}
+	return s.change(ctx, "UPDATE users SET secret=? WHERE username=?", secret, user)
+}
+
+func (s *store) changeUser(ctx context.Context, action, user string) error {
+	switch action {
 	case "enable", "disable":
-		return s.change(ctx, "UPDATE users SET enabled=? WHERE username=?", args[0] == "enable", user)
+		return s.change(ctx, "UPDATE users SET enabled=? WHERE username=?", action == "enable", user)
 	case "unlock":
 		_, err := s.db.ExecContext(ctx, "DELETE FROM login_failures WHERE username=?", user)
 		return err
+	case "remove":
+		return s.change(ctx, "DELETE FROM users WHERE username=?", user)
 	default:
 		return errors.New("unknown user command")
 	}

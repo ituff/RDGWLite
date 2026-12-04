@@ -183,7 +183,7 @@ def deployment(root, binary):
                "{{(index .IPAM.Config 0).Subnet}}", network, capture=True).strip()
     app("target", "add", "pc", "--name", "pc.test.example", "--address", ECHO + ":3389",
         "--networks", cidr)
-    password = secrets.token_hex(24)
+    password = secrets.token_hex(16)
     with (root / "test-password").open("x") as file:
         file.write(password)
     enter_password(base, "alice", password)

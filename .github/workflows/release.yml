@@ -1,0 +1,160 @@
+name: Release RDGWLite
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      image: ${{ steps.release.outputs.image }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: go.sum
+      - name: Validate the release tag
+        id: release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            printf 'Unexpected release tag: %s\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+          fi
+          {
+            printf 'version=%s\n' "$version"
+            printf 'image=ghcr.io/%s:%s\n' "${GITHUB_REPOSITORY,,}" "$GITHUB_REF_NAME"
+            printf 'prerelease=%s\n' "$prerelease"
+          } >> "$GITHUB_OUTPUT"
+      - name: Test RDGWLite
+        run: |
+          go test -mod=readonly ./...
+          go vet -mod=readonly ./...
+
+  openwrt:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: go.sum
+      - name: Build OpenWrt and iStoreOS packages
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          for arch in x86_64 aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76; do
+            python3 openwrt/build-ipk.py --version "$VERSION" --architecture "$arch" --output dist
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: openwrt-packages
+          path: dist/*.ipk
+          if-no-files-found: error
+          compression-level: 0
+
+  docker:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the multi-platform image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ needs.verify.outputs.image }}
+          build-args: VERSION=${{ needs.verify.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+      - name: Export Docker archives for offline installation
+        env:
+          IMAGE: ${{ needs.verify.outputs.image }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        shell: bash
+        run: |
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            archive="dist/rdgwlite-${GITHUB_REF_NAME}-linux-${arch}.tar"
+            docker buildx build --platform "linux/$arch" --build-arg "VERSION=$VERSION" \
+              --tag "$IMAGE" --output "type=docker,dest=$archive" .
+            gzip -n "$archive"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docker-archives
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: [verify, openwrt, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: openwrt-packages
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: docker-archives
+          path: dist
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.verify.outputs.image }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        shell: bash
+        run: |
+          (cd dist && sha256sum -- *.ipk *.tar.gz > SHA256SUMS)
+          notes="$RUNNER_TEMP/rdgwlite-release.md"
+          printf 'Docker image: \x60%s\x60\n\nImage digest: \x60%s\x60\n\n' "$IMAGE" "$DIGEST" > "$notes"
+          printf 'Use the matching \x60.ipk\x60 for opkg or load the matching Docker archive with \x60docker load -i\x60.\n' >> "$notes"
+          flags=()
+          if [[ "$PRERELEASE" == true ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "RDGWLite $GITHUB_REF_NAME" \
+            --notes-file "$notes" "${flags[@]}"

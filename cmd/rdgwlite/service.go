@@ -78,9 +78,16 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 			MaxHeaderBytes: 8192}
 		servers = append(servers, challenges)
 		go func() { errs <- challenges.Serve(boundedListener{httpListener, make(chan struct{}, 32)}) }()
-		warm()
 	}
 	go func() { errs <- gwServer.ServeTLS(boundedListener{l, make(chan struct{}, s.maxClients)}, "", "") }()
+	if warm != nil {
+		if done := warm(); done != nil {
+			defer func() {
+				cancel()
+				<-done
+			}()
+		}
+	}
 	log.Info("gateway_started", "event", "gateway_started", "domain", s.host, "tls", s.mode,
 		"channel_binding_required", s.requireCBT)
 	select {
@@ -215,10 +222,16 @@ func verifyGateway(ctx context.Context, s settings) error {
 	if err != nil {
 		return err
 	}
-	_, port, _ := net.SplitHostPort(s.listen)
+	address, port, _ := net.SplitHostPort(s.listen)
+	switch address {
+	case "", "0.0.0.0":
+		address = "127.0.0.1"
+	case "::":
+		address = "::1"
+	}
 	dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second},
 		Config: &tls.Config{ServerName: s.host, RootCAs: roots, MinVersion: tls.VersionTLS12}}
-	conn, err := dial.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
+	conn, err := dial.DialContext(ctx, "tcp", net.JoinHostPort(address, port))
 	if err != nil {
 		return err
 	}

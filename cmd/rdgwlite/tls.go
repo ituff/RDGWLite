@@ -166,25 +166,29 @@ func (t acmeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return reply, err
 }
 
-func configureCertificates(ctx context.Context, s settings, log *slog.Logger) (*certificates, *tls.Config, http.Handler, func(), error) {
+func acmeDirectoryURL(directory string) string {
+	if directory == "staging" {
+		return "https://acme-staging-v02.api.letsencrypt.org/directory"
+	}
+	return acme.LetsEncryptURL
+}
+
+func configureCertificates(ctx context.Context, s settings, log *slog.Logger) (*certificates, *tls.Config, http.Handler, func() <-chan struct{}, error) {
 	roots, err := rootsFor(s.ca)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	c := &certificates{settings: s, log: log, roots: roots}
 	var handler http.Handler
-	var warm func()
+	var warm func() <-chan struct{}
 	getPair := func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) { return currentFile(c) }
-	if s.mode == "files" {
+	switch s.mode {
+	case "files":
 		if err := c.loadFiles(); err != nil {
 			return nil, nil, nil, nil, err
 		}
 		go c.periodic(ctx, 2*time.Second, func() { _ = c.loadFiles() })
-	} else {
-		directory := acme.LetsEncryptURL
-		if s.acmeDirectory == "staging" {
-			directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
-		}
+	case "acme":
 		cache := filepath.Join(s.state, "acme-"+s.acmeDirectory)
 		if err := os.MkdirAll(cache, 0700); err != nil {
 			return nil, nil, nil, nil, err
@@ -192,7 +196,7 @@ func configureCertificates(ctx context.Context, s settings, log *slog.Logger) (*
 		manager := autocert.Manager{
 			Prompt: func(string) bool { return s.acmeTerms },
 			Cache:  autocert.DirCache(cache), Email: s.acmeEmail, HostPolicy: autocert.HostWhitelist(s.host),
-			Client: &acme.Client{DirectoryURL: directory,
+			Client: &acme.Client{DirectoryURL: acmeDirectoryURL(s.acmeDirectory),
 				HTTPClient: &http.Client{Transport: acmeTransport{log}}},
 		}
 		handler = manager.HTTPHandler(http.NotFoundHandler())
@@ -206,7 +210,24 @@ func configureCertificates(ctx context.Context, s settings, log *slog.Logger) (*
 			leaf, err := c.verify(pair)
 			c.record(pair, leaf, err)
 		}
-		warm = func() { go probe(); go c.periodic(ctx, 5*time.Minute, probe) }
+		warm = func() <-chan struct{} {
+			go probe()
+			go c.periodic(ctx, 5*time.Minute, probe)
+			return nil
+		}
+	case "acme-dns":
+		manager := newDNSCertificateManager(c)
+		if err := manager.load(ctx); err != nil && !errors.Is(err, autocert.ErrCacheMiss) {
+			c.record(nil, nil, err)
+		}
+		warm = func() <-chan struct{} {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				manager.run(ctx)
+			}()
+			return done
+		}
 	}
 	t := &tls.Config{
 		MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
