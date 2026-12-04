@@ -24,6 +24,7 @@ type serviceStatus struct {
 	Draining    bool              `json:"draining"`
 	Active      int               `json:"active"`
 	TargetMode  string            `json:"target_mode"`
+	UDPPort     uint16            `json:"udp_port"`
 	Certificate certificateHealth `json:"certificate"`
 }
 
@@ -46,6 +47,19 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		return err
 	}
 	defer l.Close()
+	var udpConn *net.UDPConn
+	if s.udpPort != 0 {
+		host, _, _ := net.SplitHostPort(s.listen)
+		address, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, fmt.Sprint(s.udpListenPort)))
+		if err != nil {
+			return fmt.Errorf("resolve UDP listener: %w", err)
+		}
+		udpConn, err = net.ListenUDP("udp", address)
+		if err != nil {
+			return fmt.Errorf("open UDP listener: %w", err)
+		}
+		defer udpConn.Close()
+	}
 	control, err := openControl(s.controlPath())
 	if err != nil {
 		return err
@@ -70,7 +84,18 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		ReadTimeout: 3 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: time.Second,
 		MaxHeaderBytes: 4096}
 	servers := []*http.Server{gwServer, admin}
-	errs := make(chan error, 3)
+	errs := make(chan error, 4)
+	if udpConn != nil {
+		udpDone := make(chan struct{})
+		go func() {
+			defer close(udpDone)
+			errs <- g.serveUDP(ctx, udpConn, certs)
+		}()
+		defer func() {
+			cancel()
+			<-udpDone
+		}()
+	}
 	go func() { errs <- admin.Serve(control) }()
 	if httpListener != nil {
 		challenges := &http.Server{Handler: acmeHandler, ReadHeaderTimeout: 5 * time.Second,
@@ -89,7 +114,7 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		}
 	}
 	log.Info("gateway_started", "event", "gateway_started", "domain", s.host, "tls", s.mode,
-		"channel_binding_required", s.requireCBT)
+		"channel_binding_required", s.requireCBT, "udp_port", s.udpPort)
 	select {
 	case <-ctx.Done():
 	case err = <-errs:
@@ -164,7 +189,7 @@ func (g *gateway) controlHandler(c *certificates) http.Handler {
 		cert := c.status()
 		ready := cert.Ready && !draining && g.store.db.PingContext(r.Context()) == nil
 		jsonReply(w, serviceStatus{Live: true, Ready: ready, Draining: draining, Active: total,
-			TargetMode: g.settings.targetMode(), Certificate: cert})
+			TargetMode: g.settings.targetMode(), UDPPort: g.settings.udpPort, Certificate: cert})
 	})
 	mux.HandleFunc("GET /sessions", func(w http.ResponseWriter, _ *http.Request) {
 		active := g.selectSessions("", "")

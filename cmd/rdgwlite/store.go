@@ -187,6 +187,9 @@ func (s *store) initialize(ctx context.Context) error {
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, auditSchema); err != nil {
+		return err
+	}
 	var a sealedAccount
 	err = tx.QueryRowContext(ctx, "SELECT username,secret FROM users ORDER BY username LIMIT 1").Scan(&a.name, &a.blob)
 	if err == nil {

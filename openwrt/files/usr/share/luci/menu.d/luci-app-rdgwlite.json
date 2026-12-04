@@ -4,7 +4,7 @@
 		"order": 75,
 		"action": {
 			"type": "view",
-			"path": "rdgwlite/settings"
+			"path": "rdgwlite/settings-v4"
 		},
 		"depends": {
 			"acl": [ "luci-app-rdgwlite" ],

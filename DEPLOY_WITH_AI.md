@@ -48,6 +48,7 @@ cp scripts/deploy.example.json "$HOME/rdgwlite-deployment.local"
 - `certificate.mode` 为 `files` 时填写服务器已有的 `fullchain` 和 `private_key` 绝对路径。私有 CA 可加 `ca` 路径，并将对应根证书加入客户端信任库。现网证书换新时，把新文件发布到实例的 `certs/` 供热加载。文件证书的签发与续期由外部 ACME 客户端管理。
 - 使用内置 ACME 时，将 `certificate` 换成 `{"mode":"http-01","email":"admin@example.net","accept_terms":true}`。仅在客户接受 CA 条款后使用 `true`。确认公开 DNS 的 A/AAAA 与 TCP 80 路径可达，脚本使用生产 CA。
 - `target.name` 是 `.rdp` 中使用的目标名称。`target.host` 和 `target.port` 指向真实的 RDP 服务。客户端端口不同时加 `target.client_port`。真实目标是 DNS 名称时，在 `target.networks` 中填写允许的 CIDR，例如 `["10.20.30.0/24"]`。目标有证书时，使用与目标证书匹配的名称。
+- 需要启用 UDP 时，在部署 JSON 中加入 `"udp_port": 3391` 或自定义端口。脚本会发布该 UDP 端口，客户端通过 HTTPS 网关自动获取。确认客户端到网关及网关到目标的 UDP 路径均可达。
 
 ```bash
 python3 scripts/deploy.py --instance "$HOME/rdgwlite-instance" --config "$HOME/rdgwlite-deployment.local" --step prepare

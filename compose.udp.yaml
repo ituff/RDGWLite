@@ -1,0 +1,7 @@
+services:
+  gateway:
+    environment:
+      RDGWLITE_UDP_PORT: "${RDGWLITE_UDP_PORT:-3391}"
+      RDGWLITE_UDP_LISTEN_PORT: "3391"
+    ports:
+      - "${RDGWLITE_BIND_IP:-127.0.0.1}:${RDGWLITE_UDP_PORT:-3391}:3391/udp"

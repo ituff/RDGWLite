@@ -1,7 +1,7 @@
 name: rdgwlite
 services:
   gateway:
-    image: "${RDGWLITE_IMAGE:-rdgwlite:0.1.0-rc.2}"
+    image: "${RDGWLITE_IMAGE:-rdgwlite:0.1.0-rc.3}"
     build:
       context: .
     init: true

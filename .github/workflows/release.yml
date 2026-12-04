@@ -65,7 +65,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           for arch in x86_64 aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76; do
-            python3 openwrt/build-ipk.py --version "$VERSION" --architecture "$arch" --output dist
+            python3 openwrt/build-ipk.py --version "$VERSION" --revision 5 --architecture "$arch" --output dist
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -149,8 +149,14 @@ jobs:
         run: |
           (cd dist && sha256sum -- *.ipk *.tar.gz > SHA256SUMS)
           notes="$RUNNER_TEMP/rdgwlite-release.md"
-          printf 'Docker image: \x60%s\x60\n\nImage digest: \x60%s\x60\n\n' "$IMAGE" "$DIGEST" > "$notes"
-          printf 'Use the matching \x60.ipk\x60 for opkg or load the matching Docker archive with \x60docker load -i\x60.\n' >> "$notes"
+          printf '## Highlights\n\n' > "$notes"
+          printf '%s\n' \
+            '- LuCI tabs for gateway settings, users, live sessions, target allowlists, access logs, and About/Updates.' \
+            '- Optional direct-target IP/FQDN allowlists, session termination, and persistent access auditing.' \
+            '- Architecture-matched OpenWrt packages with checksum-verified online updates.' \
+            >> "$notes"
+          printf '\n## Container image\n\nImage: \x60%s\x60\n\nDigest: \x60%s\x60\n\n' "$IMAGE" "$DIGEST" >> "$notes"
+          printf 'Install the matching \x60.ipk\x60 for opkg, or load the matching Docker archive with \x60docker load -i\x60. Verify package checksums with \x60SHA256SUMS\x60.\n' >> "$notes"
           flags=()
           if [[ "$PRERELEASE" == true ]]; then
             flags+=(--prerelease)

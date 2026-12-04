@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,9 @@ type settings struct {
 	acmeDNSZoneID, acmeDNSToken         string
 	requireCBT, acmeTerms               bool
 	directTargets                       bool
+	directPolicy                        string
+	directAllowlist                     []string
+	udpPort, udpListenPort              uint16
 	maxSessions, perUser, maxClients    int
 	idle                                time.Duration
 }
@@ -58,6 +62,25 @@ func loadSettings() (settings, error) {
 	default:
 		return s, errors.New("RDGWLITE_TARGET_MODE must be registered or direct")
 	}
+	s.directPolicy = env("DIRECT_POLICY", "any")
+	switch s.directPolicy {
+	case "any":
+	case "allowlist":
+		for _, entry := range strings.Fields(env("DIRECT_ALLOWLIST", "")) {
+			address, err := targetHost(entry)
+			if err != nil || len(s.directAllowlist) >= 256 {
+				return s, errors.New("RDGWLITE_DIRECT_ALLOWLIST must contain at most 256 valid IP addresses or hostnames")
+			}
+			if !slices.Contains(s.directAllowlist, address) {
+				s.directAllowlist = append(s.directAllowlist, address)
+			}
+		}
+		if len(s.directAllowlist) == 0 {
+			return s, errors.New("RDGWLITE_DIRECT_ALLOWLIST cannot be empty when allowlist mode is enabled")
+		}
+	default:
+		return s, errors.New("RDGWLITE_DIRECT_POLICY must be any or allowlist")
+	}
 	switch s.mode {
 	case "files", "acme":
 	case "acme-dns":
@@ -79,6 +102,16 @@ func loadSettings() (settings, error) {
 	}
 	s.listen = env("LISTEN", ":8443")
 	s.httpListen = env("HTTP_LISTEN", ":8080")
+	if port := env("UDP_PORT", "0"); port != "0" {
+		s.udpPort, err = parsePort(port)
+		if err != nil {
+			return s, fmt.Errorf("RDGWLITE_UDP_PORT: %w (or 0 to disable)", err)
+		}
+		s.udpListenPort, err = parsePort(env("UDP_LISTEN_PORT", strconv.Itoa(int(s.udpPort))))
+		if err != nil {
+			return s, fmt.Errorf("RDGWLITE_UDP_LISTEN_PORT: %w", err)
+		}
+	}
 	listeners := []string{s.listen}
 	if s.mode != "acme-dns" {
 		listeners = append(listeners, s.httpListen)
@@ -119,8 +152,8 @@ func loadSettings() (settings, error) {
 		return s, errors.New("session limits must fit the global connection budget")
 	}
 	s.idle, err = time.ParseDuration(env("IDLE_TIMEOUT", "10m"))
-	if err != nil || s.idle < time.Second || s.idle > 24*time.Hour {
-		return s, errors.New("IDLE_TIMEOUT must be between 1s and 24h")
+	if err != nil || (s.idle != 0 && (s.idle < time.Second || s.idle > 24*time.Hour)) {
+		return s, errors.New("IDLE_TIMEOUT must be 0 (disabled) or between 1s and 24h")
 	}
 	return s, nil
 }
@@ -137,6 +170,14 @@ func (s settings) targetMode() string {
 		return "direct"
 	}
 	return "registered"
+}
+
+func (s settings) directTargetAllowed(host string) bool {
+	if s.directPolicy != "allowlist" {
+		return true
+	}
+	address, err := targetHost(host)
+	return err == nil && slices.Contains(s.directAllowlist, address)
 }
 
 var labelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)

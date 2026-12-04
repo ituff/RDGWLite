@@ -29,6 +29,10 @@ const (
 	rdgInternalError      = 0x800759D8
 	rdgAccessDenied       = 0x800759DA
 	rdgCapabilityMismatch = 0x800759E9
+
+	rdgChannelIDField     = 1
+	rdgChannelCookieField = 2
+	rdgChannelUDPField    = 4
 )
 
 func packet(kind uint16, payload []byte) []byte {
@@ -115,12 +119,13 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 				reason = "invalid_tunnel_auth"
 				return
 			}
-			result := make([]byte, 12, 16)
-			put16(result[4:], 1) // Redirection flags follow.
-			put32(result[8:], 0x40000000)
+			result := make([]byte, 8, 16)
+			put16(result[4:], 1)                       // Redirection flags follow.
+			result = byteOrder.AppendUint32(result, 0) // Leave redirection choices to the client and session host.
 			if idleCapability {
 				put16(result[4:], 3)
-				minutes := max(1, uint32(s.g.settings.idle/time.Minute))
+				// MS-TSGU uses minutes on the wire and zero for no idle timeout.
+				minutes := uint32((s.g.settings.idle + time.Minute - 1) / time.Minute)
 				result = byteOrder.AppendUint32(result, minutes)
 			}
 			if err := send(rdgTunnelAuthResponse, result); err != nil {
@@ -130,13 +135,18 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 		case rdgChannel:
 			name, port, ok := channelTarget(payload)
 			if !ok {
-				sendChannelResult(send, rdgAccessDenied)
+				sendChannelResult(send, rdgAccessDenied, 0, nil)
 				reason = "invalid_channel"
 				return
 			}
 			var result uint32
-			destination, result = s.openTarget(name, port)
-			if err := sendChannelResult(send, result); err != nil {
+			var endpoint string
+			destination, endpoint, result = s.openTarget(name, port)
+			var cookie []byte
+			if result == rdgSuccess && s.g.settings.udpPort != 0 {
+				cookie = s.offerUDP(endpoint)
+			}
+			if err := sendChannelResult(send, result, s.g.settings.udpPort, cookie); err != nil {
 				return
 			}
 			if result != rdgSuccess {
@@ -180,6 +190,7 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 					reason = "rdp_negotiation_failed"
 					return
 				}
+				s.udpReady.Store(true)
 				if err := send(rdgData, confirm); err != nil {
 					return
 				}
@@ -266,20 +277,31 @@ func channelTarget(payload []byte) (string, uint16, bool) {
 	return canonical, port, valid && err == nil
 }
 
-func sendChannelResult(send func(uint16, []byte) error, result uint32) error {
+func sendChannelResult(send func(uint16, []byte) error, result uint32, udpPort uint16, cookie []byte) error {
 	b := make([]byte, 8)
 	put32(b, result)
 	if result == rdgSuccess {
-		put16(b[4:], 1)
+		fields := uint16(rdgChannelIDField)
 		b = byteOrder.AppendUint32(b, 1)
+		if udpPort != 0 && len(cookie) != 0 {
+			fields |= rdgChannelCookieField | rdgChannelUDPField
+			b = byteOrder.AppendUint16(b, udpPort)
+			b = byteOrder.AppendUint16(b, uint16(len(cookie)))
+			b = append(b, cookie...)
+		}
+		put16(b[4:], fields)
 	}
 	return send(rdgChannelResponse, b)
 }
 
-func (s *session) openTarget(name string, port uint16) (net.Conn, uint32) {
+func (s *session) openTarget(name string, port uint16) (net.Conn, string, uint32) {
 	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 	defer cancel()
 	g := s.g
+	if g.settings.directTargets && !g.settings.directTargetAllowed(name) {
+		g.event("authorization", s.id, s.source, s.user, name, "denied_allowlist", 0)
+		return nil, "", rdgAccessDenied
+	}
 	loadTarget := g.store.authorizedTarget
 	if g.settings.directTargets {
 		loadTarget = g.store.directTarget
@@ -287,19 +309,20 @@ func (s *session) openTarget(name string, port uint16) (net.Conn, uint32) {
 	t, err := loadTarget(ctx, s.user, name, port)
 	if err != nil {
 		g.event("authorization", s.id, s.source, s.user, name, "denied", 0)
-		return nil, rdgAccessDenied
+		return nil, "", rdgAccessDenied
 	}
 	endpoints, err := t.resolvePolicy(ctx, g.resolver, g.settings.directTargets)
 	if err != nil {
-		g.event("authorization", s.id, s.source, s.user, t.ID, "denied_target_address", 0)
-		return nil, rdgAccessDenied
+		g.event("authorization", s.id, s.source, s.user, t.Address, "denied_target_address", 0)
+		return nil, "", rdgAccessDenied
 	}
 	fresh, err := loadTarget(ctx, s.user, name, port)
-	if err != nil || fresh.ID != t.ID || fresh.Address != t.Address || !slices.Equal(fresh.Networks, t.Networks) {
-		g.event("authorization", s.id, s.source, s.user, t.ID, "denied_policy_changed", 0)
-		return nil, rdgAccessDenied
+	if err != nil || (g.settings.directTargets && !g.settings.directTargetAllowed(name)) ||
+		fresh.ID != t.ID || fresh.Address != t.Address || !slices.Equal(fresh.Networks, t.Networks) {
+		g.event("authorization", s.id, s.source, s.user, t.Address, "denied_policy_changed", 0)
+		return nil, "", rdgAccessDenied
 	}
-	g.event("authorization", s.id, s.source, s.user, t.ID, "allowed", 0)
+	g.event("authorization", s.id, s.source, s.user, t.Address, "allowed", 0)
 	for _, endpoint := range endpoints {
 		conn, err := g.dial(ctx, "tcp", endpoint)
 		if err != nil {
@@ -312,13 +335,13 @@ func (s *session) openTarget(name string, port uint16) (net.Conn, uint32) {
 			break
 		}
 		s.mu.Lock()
-		s.resource = t.ID
+		s.resource = t.Address
 		s.mu.Unlock()
-		g.event("target_connected", s.id, s.source, s.user, t.ID, "connected:"+s.kind, time.Since(s.created))
-		return conn, rdgSuccess
+		g.event("target_connected", s.id, s.source, s.user, t.Address, "connected:"+s.kind, time.Since(s.created))
+		return conn, endpoint, rdgSuccess
 	}
-	g.event("target_connected", s.id, s.source, s.user, t.ID, "dial_failed", time.Since(s.created))
-	return nil, rdgInternalError
+	g.event("target_connected", s.id, s.source, s.user, t.Address, "dial_failed", time.Since(s.created))
+	return nil, "", rdgInternalError
 }
 
 func (s *session) fromTarget(destination net.Conn, send func(uint16, []byte) error) {

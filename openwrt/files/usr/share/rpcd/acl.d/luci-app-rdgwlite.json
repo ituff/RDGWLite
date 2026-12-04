@@ -1,16 +1,16 @@
 {
 	"luci-app-rdgwlite": {
-		"description": "Manage RDGWLite gateway settings, certificates and gateway accounts",
+		"description": "Manage RDGWLite settings, sessions, access logs and online updates",
 		"read": {
 			"uci": [ "rdgwlite" ],
-			"ubus": { "rdgwlite": [ "status", "users" ] }
+			"ubus": { "rdgwlite": [ "status", "users", "sessions", "events", "update_check", "update_status" ] }
 		},
 		"write": {
 			"uci": [ "rdgwlite" ],
 			"ubus": {
 				"rdgwlite": [
 					"add_user", "set_password", "set_enabled", "unlock_user", "remove_user",
-					"import_certificate", "save_dns_token", "restart"
+					"terminate_session", "import_certificate", "save_dns_token", "update_install", "restart"
 				]
 			}
 		}

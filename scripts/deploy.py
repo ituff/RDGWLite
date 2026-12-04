@@ -45,7 +45,7 @@ def dns_name(value, label, require_fqdn=False):
     return name
 
 
-def tcp_port(value):
+def network_port(value):
     if type(value) is not int or not 1 <= value <= 65535:
         raise ValueError("Ports must be integers from 1 to 65535")
     return value
@@ -63,12 +63,12 @@ def host_port(host, port):
 
 
 def configuration(raw):
-    fields(raw, "deployment", ("gateway", "account", "target", "certificate"), ("bind_ip", "https_port"))
+    fields(raw, "deployment", ("gateway", "account", "target", "certificate"), ("bind_ip", "https_port", "udp_port"))
     account = validated(raw["account"], r"[a-z][a-z0-9._-]{0,31}", "gateway account name")
     target = raw["target"]
     fields(target, "target", ("id", "name", "host", "port"), ("client_port", "networks"))
     target_id = validated(target["id"], r"[a-z][a-z0-9._-]{0,31}", "target ID")
-    target_port = tcp_port(target["port"])
+    target_port = network_port(target["port"])
     host = target["host"]
     prefixes = target.get("networks", [])
     if not isinstance(prefixes, list) or len(prefixes) > 32 or any(not isinstance(p, str) for p in prefixes):
@@ -103,14 +103,17 @@ def configuration(raw):
         raise ValueError("Use certificate mode files or http-01")
 
     bind = str(ip(raw.get("bind_ip", "127.0.0.1")))
-    port = tcp_port(raw.get("https_port", 443))
+    port = network_port(raw.get("https_port", 443))
     if cert["mode"] == "http-01" and (ip(bind).is_loopback or port == 80):
         raise ValueError("HTTP-01 needs a reachable bind address and a separate gateway port")
-    return {"gateway": dns_name(raw["gateway"], "gateway domain", require_fqdn=True),
-            "bind_ip": bind, "https_port": port, "certificate": cert, "account": account,
-            "target": {"id": target_id, "name": dns_name(target["name"], "target alias"),
-                       "address": host_port(host, target_port), "port": tcp_port(target.get("client_port", target_port)),
-                       "networks": ",".join(str(network) for network in networks)}}
+    config = {"gateway": dns_name(raw["gateway"], "gateway domain", require_fqdn=True),
+              "bind_ip": bind, "https_port": port, "certificate": cert, "account": account,
+              "target": {"id": target_id, "name": dns_name(target["name"], "target alias"),
+                         "address": host_port(host, target_port), "port": network_port(target.get("client_port", target_port)),
+                         "networks": ",".join(str(network) for network in networks)}}
+    if "udp_port" in raw:
+        config["udp_port"] = network_port(raw["udp_port"])
+    return config
 
 
 def same_or_write(path, content):
@@ -144,6 +147,8 @@ class Deployment:
                         "--env-file", root / ".env", "-f", root / "compose.yaml"]
         if config["certificate"]["mode"] == "http-01":
             self.compose += ["-f", root / "compose.acme.yaml"]
+        if "udp_port" in config:
+            self.compose += ["-f", root / "compose.udp.yaml"]
 
     def gateway(self, *args, interactive=False, capture=False):
         options = [] if interactive else ["-T"]
@@ -165,6 +170,9 @@ class Deployment:
                "RDGWLITE_BIND_IP": f"[{address}]" if ":" in address else address,
                "RDGWLITE_HTTPS_PORT": self.config["https_port"], "RDGWLITE_REQUIRE_CBT": "true"}
         compose_files = ["compose.yaml"]
+        if "udp_port" in self.config:
+            compose_files.append("compose.udp.yaml")
+            env["RDGWLITE_UDP_PORT"] = self.config["udp_port"]
         if cert["mode"] == "http-01":
             compose_files.append("compose.acme.yaml")
             env.update(RDGWLITE_ACME_DIRECTORY="production", RDGWLITE_ACME_ACCEPT_TERMS="true",

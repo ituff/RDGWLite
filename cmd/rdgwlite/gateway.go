@@ -109,16 +109,17 @@ func (r *rates) take(key string, max int) bool {
 }
 
 type gateway struct {
-	settings settings
-	store    *store
-	log      *slog.Logger
-	rates    rates
-	resolver ipResolver
-	dial     func(context.Context, string, string) (net.Conn, error)
-	mu       sync.Mutex
-	sessions map[string]*session // indexed by normalized RDG GUID
-	perUser  map[string]int
-	draining bool
+	settings    settings
+	store       *store
+	log         *slog.Logger
+	rates       rates
+	resolver    ipResolver
+	dial        func(context.Context, string, string) (net.Conn, error)
+	mu          sync.Mutex
+	sessions    map[string]*session // indexed by normalized RDG GUID
+	udpSessions map[udpCookie]*udpAuthorization
+	perUser     map[string]int
+	draining    bool
 }
 
 func newGateway(s settings, database *store, log *slog.Logger) *gateway {
@@ -128,10 +129,16 @@ func newGateway(s settings, database *store, log *slog.Logger) *gateway {
 		rates:    rates{entries: make(map[string]rateWindow)},
 		resolver: net.DefaultResolver, dial: dialer.DialContext,
 		sessions: make(map[string]*session), perUser: make(map[string]int),
+		udpSessions: make(map[udpCookie]*udpAuthorization),
 	}
 }
 
 func (g *gateway) event(event, id, src, user, resource, result string, duration time.Duration) {
+	if g.store != nil {
+		if err := g.store.recordAudit(event, id, src, user, resource, result, duration); err != nil {
+			g.log.Warn("audit_write_failed", "event", event, "error", err)
+		}
+	}
 	g.log.Info(event, "event", event, "id", id, "source_ip", src, "user", user,
 		"resource", resource, "result", result, "duration_ms", duration.Milliseconds())
 }
@@ -265,6 +272,7 @@ func (g *gateway) authenticate(w http.ResponseWriter, r *http.Request, p *peer, 
 			if !lockedUntil.IsZero() {
 				g.log.Warn("account_locked", "event", "account_locked", "id", guid,
 					"source_ip", src, "user", response.username, "locked_until", lockedUntil)
+				g.event("account_locked", guid, src, response.username, "", lockedUntil.UTC().Format(time.RFC3339), 0)
 			}
 			if allowed {
 				p.user, p.authExpires = response.username, now.Add(setupTimeout)
@@ -293,6 +301,8 @@ type session struct {
 	resource               string
 	out, in, upstream      io.Closer
 	lastData               atomic.Int64
+	udpCookie              udpCookie // protected by g.mu
+	udpReady               atomic.Bool
 }
 
 type sessionView struct {
@@ -349,6 +359,7 @@ func (s *session) stop(reason string) {
 		}
 	}
 	s.g.mu.Lock()
+	delete(s.g.udpSessions, s.udpCookie)
 	delete(s.g.sessions, s.id)
 	s.g.perUser[s.user]--
 	if s.g.perUser[s.user] == 0 {
@@ -359,7 +370,20 @@ func (s *session) stop(reason string) {
 }
 
 func (s *session) watch() {
-	interval := min(time.Second, s.g.settings.idle/4)
+	idle := s.g.settings.idle
+	if idle == 0 {
+		timer := time.NewTimer(time.Until(s.created.Add(setupTimeout)))
+		defer timer.Stop()
+		select {
+		case <-s.ctx.Done():
+		case <-timer.C:
+			if s.lastData.Load() == 0 {
+				s.stop("setup_timeout")
+			}
+		}
+		return
+	}
+	interval := min(time.Second, idle/4)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -370,8 +394,11 @@ func (s *session) watch() {
 			data := s.lastData.Load()
 			if data == 0 && now.Sub(s.created) >= setupTimeout {
 				s.stop("setup_timeout")
-			} else if data != 0 && now.Sub(s.created)-time.Duration(data) >= s.g.settings.idle {
+				return
+			}
+			if data != 0 && now.Sub(s.created)-time.Duration(data) >= idle {
 				s.stop("idle_timeout")
+				return
 			}
 		}
 	}

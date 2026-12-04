@@ -21,10 +21,11 @@ import (
 )
 
 const openWrtRPCMethods = `{
-	"status":{}, "users":{},
+	"status":{}, "users":{}, "sessions":{}, "events":{"offset":0,"limit":100},
 	"add_user":{"username":"","password":""}, "set_password":{"username":"","password":""},
 	"set_enabled":{"username":"","enabled":true}, "unlock_user":{"username":""}, "remove_user":{"username":""},
-	"import_certificate":{"certificate":"","key":"","ca":""}, "save_dns_token":{"token":""}, "restart":{}
+	"terminate_session":{"session_id":""}, "import_certificate":{"certificate":"","key":"","ca":""},
+	"save_dns_token":{"token":""}, "update_check":{}, "update_status":{}, "update_install":{}, "restart":{}
 }`
 
 func openWrtCommand(ctx context.Context, args []string) error {
@@ -52,6 +53,8 @@ func openWrtCommand(ctx context.Context, args []string) error {
 	case len(args) == 2 && args[0] == "rpc" && args[1] == "list":
 		_, err := fmt.Println(openWrtRPCMethods)
 		return err
+	case len(args) == 2 && args[0] == "update-worker":
+		return runOpenWrtUpdate(ctx)
 	case len(args) == 3 && args[0] == "rpc" && args[1] == "call":
 		return serveOpenWrtRPC(ctx, args[2], os.Stdin, os.Stdout)
 	default:
@@ -101,6 +104,9 @@ type openWrtRPCRequest struct {
 	Key         string `json:"key"`
 	CA          string `json:"ca"`
 	Token       string `json:"token"`
+	SessionID   string `json:"session_id"`
+	Offset      int    `json:"offset"`
+	Limit       int    `json:"limit"`
 }
 
 func serveOpenWrtRPC(ctx context.Context, method string, input io.Reader, output io.Writer) error {
@@ -131,7 +137,54 @@ func runOpenWrtRPC(ctx context.Context, method string, input io.Reader, req *ope
 			return nil, err
 		}
 		result["status"] = status
+		result["version"] = release
 		return result, nil
+	case "sessions":
+		var sessions []sessionView
+		if err := control(ctx, settings{controlSocket: env("CONTROL_SOCKET", "")}, "GET", "/sessions", nil, &sessions); err != nil {
+			return nil, err
+		}
+		result["sessions"] = sessions
+		return result, nil
+	case "terminate_session":
+		if req.SessionID == "" || len(req.SessionID) > 64 {
+			return nil, errors.New("invalid session ID")
+		}
+		var stopped map[string]int
+		if err := control(ctx, settings{controlSocket: env("CONTROL_SOCKET", "")}, "POST", "/terminate", &controlChange{ID: req.SessionID}, &stopped); err != nil {
+			return nil, err
+		}
+		result["terminated"] = stopped["terminated"]
+		return result, nil
+	case "events":
+		limit := req.Limit
+		if limit == 0 {
+			limit = 100
+		}
+		database, err := openOpenWrtStore(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer database.db.Close()
+		events, total, err := database.listAudit(ctx, req.Offset, limit)
+		result["events"], result["total"], result["offset"], result["limit"] = events, total, req.Offset, limit
+		return result, err
+	case "update_check":
+		info, err := inspectOpenWrtUpdate(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result["update"] = info
+		return result, nil
+	case "update_status":
+		status, err := readOpenWrtUpdateStatus()
+		if err != nil {
+			return nil, err
+		}
+		result["update_status"] = status
+		return result, nil
+	case "update_install":
+		return result, startOpenWrtUpdate()
 	case "save_dns_token":
 		path := env("ACME_DNS_TOKEN_FILE", "")
 		if !filepath.IsAbs(path) {

@@ -12,6 +12,14 @@ case "$1" in
 			fi
 			exit 0
 		fi
+		if [ "$2" = update_check ] || [ "$2" = update_install ]; then
+			. /usr/lib/rdgwlite/openwrt.sh
+			if rdgw_prepare && rdgw_settings; then
+				exec /usr/bin/rdgwlite openwrt rpc call "$2"
+			fi
+			printf '%s\n' '{"error":"Could not initialize RDGWLite private directories."}'
+			exit 0
+		fi
 		. /usr/lib/rdgwlite/openwrt.sh
 		if rdgw_prepare && rdgw_settings; then
 			exec /usr/bin/rdgwlite openwrt run-as rdgwlite openwrt rpc call "$2"

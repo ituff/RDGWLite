@@ -1,10 +1,8 @@
-# RDGWLite 0.1.0-rc.2
+# RDGWLite 0.1.0-rc.3
 
 [中文](#中文) · [English](#english) · [Releases](https://github.com/ituff/RDGWLite/releases) · [GPLv3](LICENSE)
 
 [中文 Agent 提示词](#中文-agent-部署提示词) · [English Agent prompt](#agent-deployment-prompt)
-
-![RDGWLite 的 LuCI 网关设置、账号管理及关于页面 / RDGWLite gateway settings, user management and About in LuCI](docs/images/luci.png)
 
 ## 中文
 
@@ -12,6 +10,7 @@ RDGWLite 是轻量的远程桌面网关。Windows 原生远程桌面客户端可
 
 - 支持 TLS 上的 RDGHTTP 双通道和 WebSocket，默认验证 TLS 通道绑定与 NTLM MIC。
 - 提供 Docker 镜像，以及网关和管理界面合一的 OpenWrt/iStoreOS LuCI 安装包。
+- LuCI 按页签管理网关、用户、活动会话、目标设备白名单、访问日志和关于/更新；支持断开会话与在线升级。
 - 支持手动 PEM 证书、Let’s Encrypt HTTP-01，以及 LuCI 中无需开放 80 端口的 Cloudflare DNS-01 自动签发和续期。
 - 账号、目标和授权保存在 SQLite。网关凭据使用单独的密钥加密。账号、成员及授权变更提交后对新会话生效。
 
@@ -20,7 +19,7 @@ RDGWLite 是轻量的远程桌面网关。Windows 原生远程桌面客户端可
 在使用 `opkg` 的设备上，运行 `opkg print-architecture`，从 [GitHub Releases](https://github.com/ituff/RDGWLite/releases) 下载架构匹配的 `.ipk`，对照 `SHA256SUMS` 校验后安装。例如本项目的 x86_64 包可这样安装。
 
 ```sh
-opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.2-1_x86_64.ipk
+opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.3-5_x86_64.ipk
 ```
 
 重新登录 LuCI 后打开 **服务 → RDGWLite**，配置网关域名、监听地址、端口和 TLS，再启用网关。在页面创建网关用户，通过 CLI 登记目标并授权。
@@ -41,10 +40,10 @@ rdgwlite-openwrt rdp export pc01 > pc01.rdp
 从 GitHub Container Registry 拉取预构建镜像时，Docker 会按主机架构选用 `linux/amd64` 或 `linux/arm64`。
 
 ```sh
-docker pull ghcr.io/ituff/rdgwlite:v0.1.0-rc.2
+docker pull ghcr.io/ituff/rdgwlite:v0.1.0-rc.3
 ```
 
-[GitHub Releases](https://github.com/ituff/RDGWLite/releases) 也提供两种架构的 Docker 镜像归档。离线使用时，下载与主机架构匹配的文件，用 `docker load -i rdgwlite-v0.1.0-rc.2-linux-amd64.tar.gz` 导入。按下文准备 `.env`、数据目录和证书，再在 `.env` 中设置 `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.0-rc.2`，执行 `docker compose up -d --no-build --pull never`。
+[GitHub Releases](https://github.com/ituff/RDGWLite/releases) 也提供两种架构的 Docker 镜像归档。离线使用时，下载与主机架构匹配的文件，用 `docker load -i rdgwlite-v0.1.0-rc.3-linux-amd64.tar.gz` 导入。按下文准备 `.env`、数据目录和证书，再在 `.env` 中设置 `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.0-rc.3`，执行 `docker compose up -d --no-build --pull never`。
 
 准备 Linux x86_64 或 ARM64、Docker Compose、客户端可解析的网关域名，以及具有受信证书、启用 NLA 的内网 Windows 目标。先检出对应版本，再复制 `.env.example` 成 `.env`。设置 `RDGWLITE_GATEWAY` 为网关域名，`RDGWLITE_BIND_IP` 为提供服务的 LAN 或 VPN 地址，`RDGWLITE_HTTPS_PORT` 为客户端连接的端口。Compose 默认绑定宿主机回环地址。
 
@@ -66,6 +65,12 @@ docker compose exec gateway rdgwlite health
 
 使用私有 CA 时，把公有信任链文件放入 `certs/ca.pem`，在 `.env` 中设置 `RDGWLITE_CA_FILE=/certs/ca.pem`，并由客户端管理员将相应根证书配置到 Windows 信任库。把新证书和私钥写入挂载目录中的临时文件，再逐个原子重命名为最终文件。网关约每两秒检查一次。两者暂时不匹配时会记录告警，继续使用仍有效且已验证的旧证书。
 
+### UDP 侧通道
+
+UDP 默认关闭。使用包含 UDP 支持的构建，在 `.env` 中设置 `RDGWLITE_UDP_PORT=43391`，再用 `docker compose -f compose.yaml -f compose.udp.yaml up -d --build` 启动。启用了内置 HTTP-01 时，在同一命令中也加上 `-f compose.acme.yaml`。UDP 配置文件默认发布 UDP 3391，宿主机端口可自定义。
+
+客户端通过现有 HTTPS 网关配置建立主通道，再从网关的 `HTTP_CHANNEL_RESPONSE` 获取 UDP 端口和认证 Cookie。现有 `.rdp` 文件可继续使用。客户端须能访问网关的 UDP 端口，网关须能访问目标 RDP 服务的 UDP 端口。原生部署可通过 `RDGWLITE_UDP_LISTEN_PORT` 单独指定本地监听端口，省略时使用公告端口。`health` 的 `udp_port` 字段显示下发的端口，`0` 表示关闭。 [微软 RD Gateway 协议](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tsgu/7de58876-5946-43c4-9a8d-aa24fad57656)
+
 ## 账号与目标
 
 ```bash
@@ -86,6 +91,8 @@ docker compose exec gateway rdgwlite doctor
 新增账号或改密时，网关密码须为 8–32 个 UTF-16 字符单位，不含控制字符。
 
 Windows 用户打开导出的 `.rdp`，或在远程桌面客户端中手动设置网关和目标。关闭网关凭据复用。网关提示输入 RDGWLite 账号，目标提示输入独立的 Windows 账号。在企业阻断出站 NTLM 的环境中，需按所在组织策略确认网关认证可用性。公开兼容性声明以实机通过的版本为准。
+
+导出的 `.rdp` 默认关闭剪贴板和驱动器重定向。需要共享时，在 `mstsc` 的 **本地资源** 中勾选剪贴板，并在 **详细信息** 中选择具体驱动器，再保存配置并重新连接。若打开 `.rdp` 时出现连接安全对话框，也要在该对话框中勾选要共享的资源。远程 Windows 主机的组策略仍可限制重定向。 [Windows 远程桌面连接安全提示](https://learn.microsoft.com/en-gb/windows-server/remote/remote-desktop-services/remotepc/understanding-security-warnings)
 
 ### 内网直连模式
 
@@ -133,7 +140,7 @@ RDGWLite is a lightweight Remote Desktop Gateway. Windows Remote Desktop connect
 Use Docker Compose on Linux x86_64 or ARM64. Clone the release tag, create `.env` from the example, and set `RDGWLITE_GATEWAY`, `RDGWLITE_BIND_IP`, and `RDGWLITE_HTTPS_PORT` for the client-facing domain, host address and port. For LAN or VPN access, bind to a host address reachable by those clients.
 
 ```sh
-git clone --branch v0.1.0-rc.2 https://github.com/ituff/RDGWLite.git
+git clone --branch v0.1.0-rc.3 https://github.com/ituff/RDGWLite.git
 cd RDGWLite
 cp .env.example .env
 sudo install -d -m 0700 -o 1001 -g 1001 state
@@ -147,9 +154,11 @@ docker compose up -d
 docker compose exec gateway rdgwlite health
 ```
 
-To use the [prebuilt image](https://github.com/ituff/RDGWLite/pkgs/container/rdgwlite), pull `ghcr.io/ituff/rdgwlite:v0.1.0-rc.2` or import the matching archive from [GitHub Releases](https://github.com/ituff/RDGWLite/releases) with `docker load -i <archive>`. Set `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.0-rc.2` in `.env` and start with `docker compose up -d --no-build --pull never`.
+To use the [prebuilt image](https://github.com/ituff/RDGWLite/pkgs/container/rdgwlite), pull `ghcr.io/ituff/rdgwlite:v0.1.0-rc.3` or import the matching archive from [GitHub Releases](https://github.com/ituff/RDGWLite/releases) with `docker load -i <archive>`. Set `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.0-rc.3` in `.env` and start with `docker compose up -d --no-build --pull never`.
 
 For built-in HTTP-01, use `docker compose -f compose.yaml -f compose.acme.yaml up -d` with a public DNS name and TCP 80 reaching the gateway. Set `RDGWLITE_ACME_EMAIL` and accept the CA terms via `RDGWLITE_ACME_ACCEPT_TERMS=true`. To test with `RDGWLITE_ACME_DIRECTORY=staging`, make the staging CA trusted by the gateway via `RDGWLITE_CA_FILE` and by the test client before switching to production. Certificate-file deployments can use an external ACME client to renew certificates.
+
+UDP is opt-in. With a build that includes UDP support, set `RDGWLITE_UDP_PORT` in `.env` and run `docker compose -f compose.yaml -f compose.udp.yaml up -d --build`. The overlay defaults to UDP 3391. Include `-f compose.acme.yaml` in the same command for built-in HTTP-01. Clients learn the UDP port and receive an authentication cookie through the existing HTTPS gateway connection. Allow that UDP port from clients to the gateway, and allow the target's RDP UDP port from the gateway. Native deployments can set `RDGWLITE_UDP_LISTEN_PORT` if the listening port differs from the advertised port. `health` reports the advertised port as `udp_port`, or `0` when disabled. [Microsoft RD Gateway protocol](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tsgu/7de58876-5946-43c4-9a8d-aa24fad57656)
 
 Create an account, register a destination, grant access, and export the client profile. Replace the example address with the Windows machine’s actual address.
 
@@ -166,7 +175,7 @@ docker compose exec -T gateway rdgwlite rdp export pc01 > pc01.rdp
 On an `opkg`-based installation, run `opkg print-architecture` and download the matching `.ipk` from [GitHub Releases](https://github.com/ituff/RDGWLite/releases). Compare its SHA-256 digest with `SHA256SUMS` and install it on the router.
 
 ```sh
-opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.2-1_x86_64.ipk
+opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.3-5_x86_64.ipk
 ```
 
 Log back into LuCI and open **Services → RDGWLite**. Configure the gateway name, address, port and TLS, then enable the gateway and create a user. For Cloudflare DNS-01, enter the zone ID and save an API token scoped to DNS edit for that zone through HTTPS LuCI. Register targets and grant access with `rdgwlite-openwrt`.
@@ -179,6 +188,8 @@ rdgwlite-openwrt rdp export pc01 > pc01.rdp
 ```
 
 Open the exported file in Windows Remote Desktop. Use the gateway account at the gateway prompt and the Windows account at the target prompt. See the [OpenWrt guide](openwrt/README.md) for certificate and storage details.
+
+Exported `.rdp` profiles default to clipboard and drive redirection off. To share resources, select the clipboard and the specific drives under **Local Resources** in Remote Desktop Connection, save the profile, and reconnect. If a connection security dialog appears, select those resources there too. The remote Windows host can restrict redirection through Group Policy. [Windows Remote Desktop Connection security dialogs](https://learn.microsoft.com/en-gb/windows-server/remote/remote-desktop-services/remotepc/understanding-security-warnings)
 
 ### Agent deployment prompt
 

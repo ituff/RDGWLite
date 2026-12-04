@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,11 +38,12 @@ const testUser = "alice"
 const unitPassword = "test-only credential"
 
 type testClient struct {
-	rd       io.Reader
-	wr       func([]byte) error
-	close    func()
-	deadline func(time.Time)
-	guid     string
+	rd                 io.Reader
+	wr                 func([]byte) error
+	close              func()
+	deadline           func(time.Time)
+	guid               string
+	idleTimeoutMinutes uint32
 }
 
 type wireOptions struct {
@@ -279,31 +281,7 @@ func readWire(r io.Reader, response uint16) ([]byte, error) {
 }
 
 func (c *testClient) open(alias string, port uint16) (uint32, error) {
-	c.deadline(time.Now().Add(10 * time.Second))
-	hello := packet(rdgHandshake, []byte{1, 0, 0, 0, 0, 0})
-	// The gateway must handle packets that cross chunks or WebSocket messages.
-	if err := c.wr(hello[:4]); err != nil {
-		return 0, err
-	}
-	if err := c.wr(hello[4:]); err != nil {
-		return 0, err
-	}
-	if _, err := readWire(c.rd, rdgHandshakeResponse); err != nil {
-		return 0, err
-	}
-	if _, err := c.exchange(rdgTunnel, rdgTunnelResponse, []byte{2, 0, 0, 0, 0, 0, 0, 0}); err != nil {
-		return 0, err
-	}
-	client := utf16LE("test-client\x00")
-	auth := byteOrder.AppendUint16([]byte{0, 0}, uint16(len(client)))
-	if _, err := c.exchange(rdgTunnelAuth, rdgTunnelAuthResponse, append(auth, client...)); err != nil {
-		return 0, err
-	}
-	body := []byte{1, 0, 0, 0, 3, 0}
-	put16(body[2:], port)
-	name := utf16LE(alias + "\x00")
-	body = byteOrder.AppendUint16(body, uint16(len(name)))
-	reply, err := c.exchange(rdgChannel, rdgChannelResponse, append(body, name...))
+	reply, err := c.openResponse(alias, port)
 	if err != nil {
 		return 0, err
 	}
@@ -311,6 +289,42 @@ func (c *testClient) open(alias string, port uint16) (uint32, error) {
 		return 0, fmt.Errorf("short channel response")
 	}
 	return byteOrder.Uint32(reply), nil
+}
+
+func (c *testClient) openResponse(alias string, port uint16) ([]byte, error) {
+	c.deadline(time.Now().Add(10 * time.Second))
+	hello := packet(rdgHandshake, []byte{1, 0, 0, 0, 0, 0})
+	// The gateway must handle packets that cross chunks or WebSocket messages.
+	if err := c.wr(hello[:4]); err != nil {
+		return nil, err
+	}
+	if err := c.wr(hello[4:]); err != nil {
+		return nil, err
+	}
+	if _, err := readWire(c.rd, rdgHandshakeResponse); err != nil {
+		return nil, err
+	}
+	if _, err := c.exchange(rdgTunnel, rdgTunnelResponse, []byte{2, 0, 0, 0, 0, 0, 0, 0}); err != nil {
+		return nil, err
+	}
+	client := utf16LE("test-client\x00")
+	auth := byteOrder.AppendUint16([]byte{0, 0}, uint16(len(client)))
+	authResponse, err := c.exchange(rdgTunnelAuth, rdgTunnelAuthResponse, append(auth, client...))
+	if err != nil {
+		return nil, err
+	}
+	if len(authResponse) != 16 || byteOrder.Uint32(authResponse) != 0 || byteOrder.Uint16(authResponse[4:]) != 3 {
+		return nil, fmt.Errorf("invalid tunnel authorization response: %x", authResponse)
+	}
+	if flags := byteOrder.Uint32(authResponse[8:]); flags != 0 {
+		return nil, fmt.Errorf("gateway overrides client device redirection (flags %#x)", flags)
+	}
+	c.idleTimeoutMinutes = byteOrder.Uint32(authResponse[12:])
+	body := []byte{1, 0, 0, 0, 3, 0}
+	put16(body[2:], port)
+	name := utf16LE(alias + "\x00")
+	body = byteOrder.AppendUint16(body, uint16(len(name)))
+	return c.exchange(rdgChannel, rdgChannelResponse, append(body, name...))
 }
 
 func (c *testClient) echo(payload []byte) error {
@@ -400,6 +414,7 @@ func addTestUser(t *testing.T, db *store, name, password string) {
 
 func TestProtectedTransports(t *testing.T) {
 	database, s := newTestStore(t)
+	s.idle = 0
 	addTestUser(t, database, testUser, unitPassword)
 	addTestUser(t, database, "bob", unitPassword)
 	for _, query := range []string{
@@ -467,6 +482,9 @@ func TestProtectedTransports(t *testing.T) {
 			result, err := c.open("PC.TEST.EXAMPLE.", 0)
 			if err != nil || result != rdgSuccess {
 				t.Fatalf("open returned %x: %v", result, err)
+			}
+			if c.idleTimeoutMinutes != 0 {
+				t.Fatalf("disabled idle timeout advertised %d minutes", c.idleTimeoutMinutes)
 			}
 			if err := c.echo([]byte("bytes from the authorized target")); err != nil {
 				t.Fatal(err)
@@ -889,4 +907,62 @@ func TestSessionTimeoutAndQuota(t *testing.T) {
 			t.Fatal("expired session was not closed")
 		}
 	}
+}
+
+func TestIdleTimeoutSettings(t *testing.T) {
+	t.Setenv("RDGWLITE_GATEWAY", testHost)
+	t.Setenv("RDGWLITE_TLS", "files")
+	for _, tc := range []struct {
+		raw  string
+		want time.Duration
+		bad  bool
+	}{
+		{"", 10 * time.Minute, false},
+		{"0", 0, false},
+		{"0m", 0, false},
+		{"15m", 15 * time.Minute, false},
+		{"1440m", 24 * time.Hour, false},
+		{"1441m", 0, true},
+		{"-1m", 0, true},
+		{"500ms", 0, true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Setenv("RDGWLITE_IDLE_TIMEOUT", tc.raw)
+			s, err := loadSettings()
+			if tc.bad && err == nil || !tc.bad && (err != nil || s.idle != tc.want) {
+				t.Fatalf("idle timeout = %v, error = %v", s.idle, err)
+			}
+		})
+	}
+}
+
+func TestDisabledSessionIdleTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGateway(settings{maxSessions: 2, perUser: 2}, nil, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+		connected, err := g.reserve("connected", "alice", "10.1.0.1", "websocket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer connected.stop("client_close")
+		connected.touch()
+		pending, err := g.reserve("pending", "alice", "10.1.0.1", "dual_http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pending.stop("test_end")
+		go connected.watch()
+		go pending.watch()
+		time.Sleep(48 * time.Hour)
+		synctest.Wait()
+		if connected.ctx.Err() != nil || g.lookup(connected.id) == nil {
+			t.Fatal("established session closed while idle timeout was disabled")
+		}
+		if pending.ctx.Err() == nil || g.lookup(pending.id) != nil {
+			t.Fatal("incomplete connection was not reclaimed after the setup timeout")
+		}
+		connected.stop("client_close")
+		if connected.ctx.Err() == nil || g.lookup(connected.id) != nil {
+			t.Fatal("session was not reclaimed after the client disconnected")
+		}
+	})
 }
