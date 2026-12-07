@@ -134,13 +134,13 @@ func newGateway(s settings, database *store, log *slog.Logger) *gateway {
 }
 
 func (g *gateway) event(event, id, src, user, resource, result string, duration time.Duration) {
+	// Keep account, client address and target details in the local audit database.
 	if g.store != nil {
 		if err := g.store.recordAudit(event, id, src, user, resource, result, duration); err != nil {
 			g.log.Warn("audit_write_failed", "event", event, "error", err)
 		}
 	}
-	g.log.Info(event, "event", event, "id", id, "source_ip", src, "user", user,
-		"resource", resource, "result", result, "duration_ms", duration.Milliseconds())
+	g.log.Info(event, "event", event, "id", id, "result", result, "duration_ms", duration.Milliseconds())
 }
 
 func sourceIP(addr string) string {
@@ -215,9 +215,18 @@ func (g *gateway) authenticate(w http.ResponseWriter, r *http.Request, p *peer, 
 		http.Error(w, "Authentication rate exceeded", http.StatusTooManyRequests)
 		return "", ""
 	}
-	scheme, token, ok := strings.Cut(raw, " ")
-	scheme = strings.ToLower(scheme)
-	if !ok || len(r.Header.Values("Authorization")) != 1 || (scheme != "ntlm" && scheme != "negotiate") {
+	prefix, token, ok := strings.Cut(raw, " ")
+	if !ok || len(r.Header.Values("Authorization")) != 1 {
+		authRequired(w, false)
+		return "", ""
+	}
+	var scheme string
+	switch strings.ToLower(prefix) {
+	case "ntlm":
+		scheme = "ntlm"
+	case "negotiate":
+		scheme = "negotiate"
+	default:
 		authRequired(w, false)
 		return "", ""
 	}
@@ -270,8 +279,7 @@ func (g *gateway) authenticate(w http.ResponseWriter, r *http.Request, p *peer, 
 				g.log.Warn("password_check_error", "event", "password_check_error", "error", err)
 			}
 			if !lockedUntil.IsZero() {
-				g.log.Warn("account_locked", "event", "account_locked", "id", guid,
-					"source_ip", src, "user", response.username, "locked_until", lockedUntil)
+				g.log.Warn("account_locked", "event", "account_locked", "id", guid, "locked_until", lockedUntil)
 				g.event("account_locked", guid, src, response.username, "", lockedUntil.UTC().Format(time.RFC3339), 0)
 			}
 			if allowed {

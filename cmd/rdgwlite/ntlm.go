@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
-	"crypto/rc4"
 	"crypto/subtle"
 	"encoding/asn1"
 	"encoding/binary"
@@ -112,11 +111,10 @@ func newChallenge(negotiate []byte, host string, now time.Time) (*ntChallenge, e
 	if client&(ntUnicode|ntLM|ntESS) != ntUnicode|ntLM|ntESS {
 		return nil, errNTLM
 	}
-	flags := client&(ntUnicode|ntLM|ntESS|ntAlways|ntSign|ntSeal|ntVersion|nt128|nt56|ntKey) |
+	// Omit NTLMSSP_NEGOTIATE_KEY_EXCH. MS-NLMP then uses the derived session
+	// key for the MIC and leaves EncryptedRandomSessionKey empty.
+	flags := client&(ntUnicode|ntLM|ntESS|ntAlways|ntSign|ntSeal|ntVersion|nt128|nt56) |
 		ntRequest | ntDomain | ntInfo
-	if flags&(ntSign|ntSeal) == 0 {
-		flags &^= ntKey
-	}
 	label, domain, _ := strings.Cut(host, ".")
 	netBIOS := strings.ToUpper(label[:min(15, len(label))])
 	ts := uint64(now.UnixNano()/100 + 116444736000000000)
@@ -150,7 +148,7 @@ func newChallenge(negotiate []byte, host string, now time.Time) (*ntChallenge, e
 
 type ntResponse struct {
 	username, principal, domain string
-	proof, blob, encrypted      []byte
+	proof, blob                 []byte
 	micOffset                   int
 	mic, binding                []byte
 }
@@ -183,7 +181,7 @@ func parseNTResponse(data []byte, c *ntChallenge) (ntResponse, error) {
 		start = min(start, int(position))
 		fields[i] = data[int(position) : int(position)+length]
 	}
-	if len(fields[1]) < 48 || len(fields[2]) > 512 || len(fields[3]) > 64 {
+	if len(fields[1]) < 48 || len(fields[2]) > 512 || len(fields[3]) > 64 || len(fields[5]) != 0 {
 		return a, errNTLM
 	}
 	var ok bool
@@ -196,7 +194,7 @@ func parseNTResponse(data []byte, c *ntChallenge) (ntResponse, error) {
 	if a.domain, ok = fromUTF16(fields[2]); !ok || strings.ContainsRune(a.domain, 0) {
 		return a, errNTLM
 	}
-	a.proof, a.blob, a.encrypted = fields[1][:16], fields[1][16:], fields[5]
+	a.proof, a.blob = fields[1][:16], fields[1][16:]
 	if !bytes.Equal(a.blob[:8], []byte{1, 1, 0, 0, 0, 0, 0, 0}) ||
 		byteOrder.Uint64(a.blob[8:]) != c.timestamp ||
 		!bytes.Equal(a.blob[24:28], []byte{0, 0, 0, 0}) {
@@ -269,18 +267,6 @@ func verifyNTResponse(c *ntChallenge, data []byte, a ntResponse, binding []byte,
 	if a.mic != nil {
 		sessionKey := ntMAC(responseKey, a.proof)
 		defer clear(sessionKey)
-		if c.flags&ntKey != 0 {
-			if len(a.encrypted) != 16 {
-				return ntRejected
-			}
-			cipher, err := rc4.NewCipher(sessionKey)
-			if err != nil {
-				return ntRejected
-			}
-			cipher.XORKeyStream(sessionKey, a.encrypted)
-		} else if len(a.encrypted) != 0 {
-			return ntRejected
-		}
 		mic := ntMAC(sessionKey, c.negotiate, c.challenge, data[:a.micOffset], zero, data[a.micOffset+16:])
 		micMatches = hmac.Equal(a.mic, mic)
 	}

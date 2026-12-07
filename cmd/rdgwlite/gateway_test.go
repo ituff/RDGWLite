@@ -789,6 +789,52 @@ func TestSPNEGONTLMEncoding(t *testing.T) {
 	}
 }
 
+func TestNTLMWithoutExplicitKeyExchange(t *testing.T) {
+	type1 := makeType1()
+	put32(type1[12:], byteOrder.Uint32(type1[12:])|ntSign|ntKey)
+	challenge, err := newChallenge(type1, testHost, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flags := byteOrder.Uint32(challenge.challenge[20:]); flags&(ntSign|ntKey) != ntSign {
+		t.Fatalf("unexpected sign and key exchange flags: %#x", flags)
+	}
+	binding := []byte("test CBT digest!")
+	type3 := makeType3(type1, challenge.challenge, testUser, unitPassword, binding, false)
+	response, err := parseNTResponse(type3, challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verifyNTResponse(challenge, type3, response, binding, true, ntPasswordHash(unitPassword)) != ntVerified {
+		t.Fatal("NTLM response using the derived MIC key was rejected")
+	}
+	securityBuffer(type3[52:], 16, len(type3))
+	type3 = append(type3, make([]byte, 16)...)
+	if _, err := parseNTResponse(type3, challenge); err == nil {
+		t.Fatal("unexpected encrypted random session key was accepted")
+	}
+}
+
+func TestGatewayEventKeepsDetailsInAudit(t *testing.T) {
+	database, settings := newTestStore(t)
+	var output bytes.Buffer
+	g := newGateway(settings, database, slog.New(slog.NewJSONHandler(&output, nil)))
+	const id, source, resource = "connection-id", "192.0.2.18", "pc.test.example"
+	g.event("authorization", id, source, testUser, resource, "allowed", 0)
+	log := output.String()
+	if !strings.Contains(log, id) || strings.Contains(log, source) || strings.Contains(log, testUser) || strings.Contains(log, resource) {
+		t.Fatalf("unexpected operational log: %s", log)
+	}
+	events, _, err := database.listAudit(t.Context(), 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].ConnectionID != id || events[0].SourceIP != source ||
+		events[0].Username != testUser || events[0].Resource != resource {
+		t.Fatalf("missing audit details: %+v", events)
+	}
+}
+
 func TestHashAndBackup(t *testing.T) {
 	if got := hex.EncodeToString(ntPasswordHash("password")); got != "8846f7eaee8fb117ad06bdd830b7586c" {
 		t.Fatalf("incorrect NT hash: %s", got)

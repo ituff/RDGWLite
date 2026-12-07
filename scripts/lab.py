@@ -224,6 +224,7 @@ def deployment(root, binary):
     try:
         def served_certificate():
             verified = ssl.create_default_context(cafile=str(certs / "ca.pem"))
+            verified.minimum_version = ssl.TLSVersion.TLSv1_2
             with socket.create_connection(("127.0.0.1", 24443), timeout=3) as conn:
                 with verified.wrap_socket(conn, server_hostname=HOST) as gateway:
                     return gateway.getpeercert(binary_form=True)

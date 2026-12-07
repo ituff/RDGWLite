@@ -77,6 +77,7 @@ def verify(host, port, name, ca, user, password, with_binding=True):
 
     try:
         tls = ssl.create_default_context(cafile=ca)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection((host, port), timeout=8) as tcp:
             with tls.wrap_socket(tcp, server_hostname=name) as conn:
                 app_data = b"tls-server-end-point:" + hashlib.sha256(conn.getpeercert(binary_form=True)).digest()
