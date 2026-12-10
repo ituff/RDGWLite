@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" role="img" aria-labelledby="title desc">
+  <title id="title">RDGWLite 工作原理</title>
+  <desc id="desc">Windows 远程桌面客户端连接 RDGWLite HTTPS 网关。网关验证独立网关账号和目标授权后连接内网 Windows 主机。管理入口把设置保存到本机数据库。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#45617e" />
+    </marker>
+    <marker id="arrow-green" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#25825b" />
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", "Microsoft YaHei", Arial, sans-serif; fill: #182638; }
+      .title { font-size: 29px; font-weight: 700; }
+      .box-title { font-size: 21px; font-weight: 700; }
+      .body { font-size: 16px; }
+      .small { font-size: 14px; fill: #42556b; }
+      .box { fill: #fff; stroke: #b8c7d8; stroke-width: 2; rx: 18; }
+      .gateway { fill: #edf5ff; stroke: #4878b5; stroke-width: 3; rx: 18; }
+      .storage { fill: #f1f8f3; stroke: #65a680; stroke-width: 2; rx: 16; }
+      .line { fill: none; stroke: #45617e; stroke-width: 3; marker-end: url(#arrow); }
+      .line-green { fill: none; stroke: #25825b; stroke-width: 3; marker-end: url(#arrow-green); }
+      .dashed { stroke-dasharray: 8 7; }
+    </style>
+  </defs>
+  <rect width="1200" height="620" fill="#f7f9fc" rx="24" />
+  <text x="600" y="58" text-anchor="middle" class="title">RDGWLite 工作原理</text>
+  <text x="600" y="88" text-anchor="middle" class="small">客户端只需连接网关；内部目标由网关按授权访问</text>
+
+  <rect x="48" y="180" width="260" height="180" class="box" />
+  <text x="178" y="222" text-anchor="middle" class="box-title">Windows 客户端</text>
+  <text x="178" y="260" text-anchor="middle" class="body">远程桌面连接</text>
+  <text x="178" y="291" text-anchor="middle" class="body">.rdp 配置文件</text>
+  <text x="178" y="329" text-anchor="middle" class="small">输入网关账号与 Windows 账号</text>
+
+  <rect x="430" y="145" width="340" height="250" class="gateway" />
+  <text x="600" y="190" text-anchor="middle" class="box-title">RDGWLite 网关</text>
+  <text x="600" y="232" text-anchor="middle" class="body">1. TLS / RD Gateway 协议</text>
+  <text x="600" y="266" text-anchor="middle" class="body">2. NTLMv2 网关账号认证</text>
+  <text x="600" y="300" text-anchor="middle" class="body">3. 用户 / 组目标授权检查</text>
+  <text x="600" y="334" text-anchor="middle" class="body">4. 建立到目标的 RDP 隧道</text>
+  <text x="600" y="370" text-anchor="middle" class="small">可选 UDP 侧通道 · 可审计与断开会话</text>
+
+  <rect x="892" y="180" width="260" height="180" class="box" />
+  <text x="1022" y="222" text-anchor="middle" class="box-title">内网 Windows 主机</text>
+  <text x="1022" y="260" text-anchor="middle" class="body">RDP / NLA</text>
+  <text x="1022" y="291" text-anchor="middle" class="body">主机验证目标账号</text>
+  <text x="1022" y="329" text-anchor="middle" class="small">网关到目标的网络需可达</text>
+
+  <path d="M308 260 H420" class="line" />
+  <text x="365" y="233" text-anchor="middle" class="small">HTTPS / TLS</text>
+  <path d="M770 260 H882" class="line" />
+  <text x="826" y="233" text-anchor="middle" class="small">RDP TCP</text>
+  <text x="826" y="289" text-anchor="middle" class="small">UDP 可选</text>
+
+  <rect x="222" y="470" width="300" height="105" class="storage" />
+  <text x="372" y="510" text-anchor="middle" class="box-title">管理入口</text>
+  <text x="372" y="543" text-anchor="middle" class="small">OpenWrt LuCI · Docker Web 管理</text>
+
+  <rect x="678" y="470" width="300" height="105" class="storage" />
+  <text x="828" y="510" text-anchor="middle" class="box-title">网关本地状态</text>
+  <text x="828" y="543" text-anchor="middle" class="small">账号、授权、目标、证书与日志</text>
+
+  <path d="M500 395 C480 430 430 435 395 460" class="line-green dashed" />
+  <path d="M522 522 H668" class="line-green" />
+  <path d="M700 470 C665 430 680 420 700 395" class="line-green dashed" />
+</svg>
