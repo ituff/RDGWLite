@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 
 PACKAGE = "luci-app-rdgwlite"
-DEFAULT_VERSION = "0.1.0-rc.4"
+DEFAULT_VERSION = "0.1.0-rc.5"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 EXECUTABLES = {

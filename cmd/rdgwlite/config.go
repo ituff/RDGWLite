@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -18,7 +19,7 @@ import (
 type settings struct {
 	host, listen, httpListen, authority string
 	state, key, cert, certKey, ca       string
-	controlSocket                       string
+	controlSocket, adminListen          string
 	mode, acmeDirectory, acmeEmail      string
 	acmeDNSZoneID, acmeDNSToken         string
 	requireCBT, acmeTerms               bool
@@ -28,6 +29,7 @@ type settings struct {
 	udpPort, udpListenPort              uint16
 	maxSessions, perUser, maxClients    int
 	idle                                time.Duration
+	localCertificate                    *tls.Certificate
 }
 
 func env(key, fallback string) string {
@@ -38,99 +40,71 @@ func env(key, fallback string) string {
 }
 
 func loadSettings() (settings, error) {
+	return parseSettings(env)
+}
+
+func parseSettings(get func(string, string) string) (settings, error) {
 	var s settings
 	var err error
-	if s.host, err = dnsName(env("GATEWAY", ""), true); err != nil {
+	if s.host, err = dnsName(get("GATEWAY", ""), true); err != nil {
 		return s, fmt.Errorf("RDGWLITE_GATEWAY: %w", err)
 	}
-	s.state = env("STATE_DIR", "/var/lib/rdgwlite")
-	s.controlSocket = env("CONTROL_SOCKET", "")
-	s.key = env("KEY_FILE", "/secrets/credential.key")
-	s.cert = env("CERT_FILE", "/certs/fullchain.pem")
-	s.certKey = env("CERT_KEY_FILE", "/certs/privkey.pem")
-	s.ca = env("CA_FILE", "")
-	s.mode = env("TLS", "files")
-	s.acmeDirectory = env("ACME_DIRECTORY", "production")
-	s.acmeEmail = env("ACME_EMAIL", "")
-	s.acmeTerms = env("ACME_ACCEPT_TERMS", "false") == "true"
-	s.acmeDNSZoneID = strings.ToLower(env("ACME_DNS_ZONE_ID", ""))
-	s.acmeDNSToken = env("ACME_DNS_TOKEN_FILE", "")
-	switch env("TARGET_MODE", "registered") {
+	s.state = get("STATE_DIR", "/var/lib/rdgwlite")
+	s.controlSocket = get("CONTROL_SOCKET", "")
+	s.key = get("KEY_FILE", "/secrets/credential.key")
+	s.cert = get("CERT_FILE", "/certs/fullchain.pem")
+	s.certKey = get("CERT_KEY_FILE", "/certs/privkey.pem")
+	s.ca = get("CA_FILE", "")
+	s.mode = get("TLS", "files")
+	s.acmeDirectory = get("ACME_DIRECTORY", "production")
+	s.acmeEmail = get("ACME_EMAIL", "")
+	s.acmeTerms = get("ACME_ACCEPT_TERMS", "false") == "true"
+	s.acmeDNSZoneID = strings.ToLower(get("ACME_DNS_ZONE_ID", ""))
+	s.acmeDNSToken = get("ACME_DNS_TOKEN_FILE", "")
+	switch get("TARGET_MODE", "registered") {
 	case "registered":
 	case "direct":
 		s.directTargets = true
 	default:
 		return s, errors.New("RDGWLITE_TARGET_MODE must be registered or direct")
 	}
-	s.directPolicy = env("DIRECT_POLICY", "any")
-	switch s.directPolicy {
-	case "any":
-	case "allowlist":
-		for _, entry := range strings.Fields(env("DIRECT_ALLOWLIST", "")) {
-			address, err := targetHost(entry)
-			if err != nil || len(s.directAllowlist) >= 256 {
-				return s, errors.New("RDGWLITE_DIRECT_ALLOWLIST must contain at most 256 valid IP addresses or hostnames")
-			}
-			if !slices.Contains(s.directAllowlist, address) {
-				s.directAllowlist = append(s.directAllowlist, address)
-			}
+	s.directPolicy = get("DIRECT_POLICY", "any")
+	if s.directPolicy != "any" {
+		if s.directPolicy != "allowlist" {
+			return s, errors.New("RDGWLITE_DIRECT_POLICY must be any or allowlist")
 		}
-		if len(s.directAllowlist) == 0 {
-			return s, errors.New("RDGWLITE_DIRECT_ALLOWLIST cannot be empty when allowlist mode is enabled")
+		s.directAllowlist, err = parseDirectAllowlist(get("DIRECT_ALLOWLIST", ""), true)
+		if err != nil {
+			return s, fmt.Errorf("RDGWLITE_DIRECT_ALLOWLIST: %w", err)
 		}
-	default:
-		return s, errors.New("RDGWLITE_DIRECT_POLICY must be any or allowlist")
 	}
-	switch s.mode {
-	case "files", "acme":
-	case "acme-dns":
-		if !cloudflareID.MatchString(s.acmeDNSZoneID) {
-			return s, errors.New("DNS-01 requires a 32-character Cloudflare zone ID")
-		}
-		if s.acmeDNSToken == "" {
-			return s, errors.New("DNS-01 requires a Cloudflare API token file")
-		}
-	default:
-		return s, errors.New("TLS mode must be files, acme or acme-dns")
+	if err := s.validateTLSMode(); err != nil {
+		return s, err
 	}
-	if s.mode != "files" && s.acmeDirectory != "production" && s.acmeDirectory != "staging" {
-		return s, errors.New("ACME directory must be production or staging")
-	}
-	s.requireCBT, err = strconv.ParseBool(env("REQUIRE_CBT", "true"))
+	s.requireCBT, err = strconv.ParseBool(get("REQUIRE_CBT", "true"))
 	if err != nil {
 		return s, errors.New("invalid REQUIRE_CBT")
 	}
-	s.listen = env("LISTEN", ":8443")
-	s.httpListen = env("HTTP_LISTEN", ":8080")
-	if port := env("UDP_PORT", "0"); port != "0" {
+	s.listen = get("LISTEN", ":8443")
+	s.httpListen = get("HTTP_LISTEN", ":8080")
+	s.adminListen = get("ADMIN_LISTEN", "")
+	if port := get("UDP_PORT", "0"); port != "0" {
 		s.udpPort, err = parsePort(port)
 		if err != nil {
 			return s, fmt.Errorf("RDGWLITE_UDP_PORT: %w (or 0 to disable)", err)
 		}
-		s.udpListenPort, err = parsePort(env("UDP_LISTEN_PORT", strconv.Itoa(int(s.udpPort))))
+		s.udpListenPort, err = parsePort(get("UDP_LISTEN_PORT", strconv.Itoa(int(s.udpPort))))
 		if err != nil {
 			return s, fmt.Errorf("RDGWLITE_UDP_LISTEN_PORT: %w", err)
 		}
 	}
-	listeners := []string{s.listen}
-	if s.mode != "acme-dns" {
-		listeners = append(listeners, s.httpListen)
-	}
-	for _, address := range listeners {
-		_, p, err := net.SplitHostPort(address)
-		if err != nil {
-			return s, err
-		}
-		if _, err := parsePort(p); err != nil {
-			return s, err
-		}
-	}
-	if p, err := parsePort(env("HTTPS_PORT", "443")); err != nil {
+	if err := s.validateListeners(); err != nil {
 		return s, err
-	} else if p == 443 {
-		s.authority = s.host
+	}
+	if p, err := parsePort(get("HTTPS_PORT", "443")); err != nil {
+		return s, err
 	} else {
-		s.authority = net.JoinHostPort(s.host, strconv.Itoa(int(p)))
+		s.authority = gatewayAuthority(s.host, p)
 	}
 	limits := []struct {
 		key, fallback string
@@ -142,7 +116,7 @@ func loadSettings() (settings, error) {
 		{"MAX_CLIENTS", "192", 2, 1024, &s.maxClients},
 	}
 	for _, limit := range limits {
-		n, err := strconv.Atoi(env(limit.key, limit.fallback))
+		n, err := strconv.Atoi(get(limit.key, limit.fallback))
 		if err != nil || n < limit.min || n > limit.max {
 			return s, fmt.Errorf("invalid RDGWLITE_%s", limit.key)
 		}
@@ -151,11 +125,79 @@ func loadSettings() (settings, error) {
 	if s.perUser > s.maxSessions || s.maxClients < 2*s.maxSessions {
 		return s, errors.New("session limits must fit the global connection budget")
 	}
-	s.idle, err = time.ParseDuration(env("IDLE_TIMEOUT", "10m"))
-	if err != nil || (s.idle != 0 && (s.idle < time.Second || s.idle > 24*time.Hour)) {
-		return s, errors.New("IDLE_TIMEOUT must be 0 (disabled) or between 1s and 24h")
+	s.idle, err = parseIdleTimeout(get("IDLE_TIMEOUT", "10m"))
+	return s, err
+}
+
+func gatewayAuthority(host string, port uint16) string {
+	if port == 443 {
+		return host
 	}
-	return s, nil
+	return net.JoinHostPort(host, strconv.Itoa(int(port)))
+}
+
+func (s settings) validateTLSMode() error {
+	switch s.mode {
+	case "files", "acme":
+	case "acme-dns":
+		if !cloudflareID.MatchString(s.acmeDNSZoneID) {
+			return errors.New("DNS-01 requires a 32-character Cloudflare zone ID")
+		}
+		if s.acmeDNSToken == "" {
+			return errors.New("DNS-01 requires a Cloudflare API token file")
+		}
+	default:
+		return errors.New("TLS mode must be files, acme or acme-dns")
+	}
+	if s.mode != "files" && s.acmeDirectory != "production" && s.acmeDirectory != "staging" {
+		return errors.New("ACME directory must be production or staging")
+	}
+	return nil
+}
+
+func (s settings) validateListeners() error {
+	listeners := []string{s.listen}
+	if s.adminListen != "" {
+		listeners = append(listeners, s.adminListen)
+	}
+	if s.mode != "acme-dns" {
+		listeners = append(listeners, s.httpListen)
+	}
+	for _, address := range listeners {
+		_, p, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		if _, err := parsePort(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseIdleTimeout(value string) (time.Duration, error) {
+	idle, err := time.ParseDuration(value)
+	if err != nil || (idle != 0 && (idle < time.Second || idle > 24*time.Hour)) {
+		return 0, errors.New("IDLE_TIMEOUT must be 0 (disabled) or between 1s and 24h")
+	}
+	return idle, nil
+}
+
+func parseDirectAllowlist(value string, required bool) ([]string, error) {
+	var list []string
+	for _, entry := range strings.Fields(value) {
+		address, err := targetHost(entry)
+		if err != nil || len(list) >= 256 {
+			return nil, errors.New("allowlist must contain at most 256 valid IP addresses or hostnames")
+		}
+		if !slices.Contains(list, address) {
+			list = append(list, address)
+		}
+	}
+	if required && len(list) == 0 {
+		return nil, errors.New("allowlist cannot be empty when allowlist mode is enabled")
+	}
+	return list, nil
 }
 
 func (s settings) controlPath() string {

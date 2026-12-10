@@ -1,0 +1,42 @@
+name: rdgwlite-setup
+services:
+  gateway:
+    image: "${RDGWLITE_IMAGE:-rdgwlite:0.1.0-rc.5}"
+    build:
+      context: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    user: "1001:1001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 128
+    environment:
+      RDGWLITE_SETUP: "true"
+      RDGWLITE_HTTPS_PORT: "${RDGWLITE_HTTPS_PORT:-443}"
+      RDGWLITE_SETUP_HTTP_PORT: "${RDGWLITE_SETUP_HTTP_PORT:-80}"
+      RDGWLITE_SETUP_UDP_PORT: "${RDGWLITE_UDP_PORT:-3391}"
+      GOMEMLIMIT: 192MiB
+      GOMAXPROCS: "1"
+    ports:
+      - "${RDGWLITE_BIND_IP:-127.0.0.1}:${RDGWLITE_HTTPS_PORT:-443}:8443"
+      - "${RDGWLITE_BIND_IP:-127.0.0.1}:${RDGWLITE_SETUP_HTTP_PORT:-80}:8080"
+      - "${RDGWLITE_BIND_IP:-127.0.0.1}:${RDGWLITE_UDP_PORT:-3391}:3391/udp"
+      - "${RDGWLITE_ADMIN_BIND_IP:-127.0.0.1}:${RDGWLITE_ADMIN_PORT:-9443}:9443"
+    volumes:
+      - state:/var/lib/rdgwlite
+    healthcheck:
+      test: [CMD, /usr/local/bin/rdgwlite, health, --live]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  state:

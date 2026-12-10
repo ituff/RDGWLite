@@ -127,8 +127,30 @@ func (d cloudflareDNS) waitForTXT(ctx context.Context, name, value string) error
 }
 
 func (d cloudflareDNS) lookupTXT(ctx context.Context, name, value string) (bool, error) {
+	var failures error
+	var answered bool
+	for _, endpoint := range []string{"https://cloudflare-dns.com/dns-query", "https://doh.pub/dns-query"} {
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		found, err := d.lookupTXTAt(attempt, endpoint, name, value)
+		cancel()
+		if found {
+			return true, nil
+		}
+		if err == nil {
+			answered = true
+		} else {
+			failures = errors.Join(failures, err)
+		}
+	}
+	if answered {
+		return false, nil
+	}
+	return false, failures
+}
+
+func (d cloudflareDNS) lookupTXTAt(ctx context.Context, endpoint, name, value string) (bool, error) {
 	query := url.Values{"name": {name}, "type": {"TXT"}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://cloudflare-dns.com/dns-query?"+query.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
 	if err != nil {
 		return false, err
 	}
@@ -139,10 +161,10 @@ func (d cloudflareDNS) lookupTXT(ctx context.Context, name, value string) (bool,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("public DNS lookup returned HTTP %d", resp.StatusCode)
+		return false, fmt.Errorf("%s returned HTTP %d", req.URL.Host, resp.StatusCode)
 	}
 	var result struct {
-		Status int
+		Status *int
 		Answer []struct {
 			Name string
 			Type int
@@ -152,8 +174,17 @@ func (d cloudflareDNS) lookupTXT(ctx context.Context, name, value string) (bool,
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil {
 		return false, err
 	}
+	if result.Status == nil {
+		return false, fmt.Errorf("%s returned no DNS response status", req.URL.Host)
+	}
+	if *result.Status == 3 {
+		return false, nil
+	}
+	if *result.Status != 0 {
+		return false, fmt.Errorf("%s returned DNS status %d", req.URL.Host, *result.Status)
+	}
 	for _, entry := range result.Answer {
-		if result.Status == 0 && entry.Type == 16 && strings.EqualFold(strings.TrimSuffix(entry.Name, "."), name) &&
+		if entry.Type == 16 && strings.EqualFold(strings.TrimSuffix(entry.Name, "."), name) &&
 			strings.Trim(entry.Data, "\"") == value {
 			return true, nil
 		}

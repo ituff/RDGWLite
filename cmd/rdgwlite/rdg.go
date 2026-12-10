@@ -125,7 +125,7 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 			if idleCapability {
 				put16(result[4:], 3)
 				// MS-TSGU uses minutes on the wire and zero for no idle timeout.
-				minutes := uint32((s.g.settings.idle + time.Minute - 1) / time.Minute)
+				minutes := uint32((s.idle + time.Minute - 1) / time.Minute)
 				result = byteOrder.AppendUint32(result, minutes)
 			}
 			if err := send(rdgTunnelAuthResponse, result); err != nil {
@@ -154,7 +154,7 @@ func (s *session) process(in io.Reader, write func([]byte) error) {
 				return
 			}
 			s.touch()
-			if s.g.settings.directTargets {
+			if s.direct {
 				firstRDP = make([]byte, 0, 260)
 			} else {
 				go s.fromTarget(destination, send)
@@ -298,12 +298,13 @@ func (s *session) openTarget(name string, port uint16) (net.Conn, string, uint32
 	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 	defer cancel()
 	g := s.g
-	if g.settings.directTargets && !g.settings.directTargetAllowed(name) {
+	policy := g.runtimeSettings()
+	if policy.directTargets && !policy.directTargetAllowed(name) {
 		g.event("authorization", s.id, s.source, s.user, name, "denied_allowlist", 0)
 		return nil, "", rdgAccessDenied
 	}
 	loadTarget := g.store.authorizedTarget
-	if g.settings.directTargets {
+	if policy.directTargets {
 		loadTarget = g.store.directTarget
 	}
 	t, err := loadTarget(ctx, s.user, name, port)
@@ -311,13 +312,13 @@ func (s *session) openTarget(name string, port uint16) (net.Conn, string, uint32
 		g.event("authorization", s.id, s.source, s.user, name, "denied", 0)
 		return nil, "", rdgAccessDenied
 	}
-	endpoints, err := t.resolvePolicy(ctx, g.resolver, g.settings.directTargets)
+	endpoints, err := t.resolvePolicy(ctx, g.resolver, policy.directTargets)
 	if err != nil {
 		g.event("authorization", s.id, s.source, s.user, t.Address, "denied_target_address", 0)
 		return nil, "", rdgAccessDenied
 	}
 	fresh, err := loadTarget(ctx, s.user, name, port)
-	if err != nil || (g.settings.directTargets && !g.settings.directTargetAllowed(name)) ||
+	if err != nil || g.runtimeSettings() != policy ||
 		fresh.ID != t.ID || fresh.Address != t.Address || !slices.Equal(fresh.Networks, t.Networks) {
 		g.event("authorization", s.id, s.source, s.user, t.Address, "denied_policy_changed", 0)
 		return nil, "", rdgAccessDenied
@@ -334,6 +335,7 @@ func (s *session) openTarget(name string, port uint16) (net.Conn, string, uint32
 		if !s.attach(conn, &s.upstream) {
 			break
 		}
+		s.direct = policy.directTargets
 		s.mu.Lock()
 		s.resource = t.Address
 		s.mu.Unlock()

@@ -151,9 +151,9 @@ jobs:
           notes="$RUNNER_TEMP/rdgwlite-release.md"
           printf '## Highlights\n\n' > "$notes"
           printf '%s\n' \
-            '- Remove RC4 key exchange from NTLMv2 while retaining message integrity and TLS channel binding.' \
-            '- Keep account names, client IP addresses, and target resources in local access auditing.' \
-            '- Require TLS 1.2 or later in the deployment and Windows SSPI test scripts.' \
+            '- Add a first-run setup wizard for Docker deployments.' \
+            '- Add an HTTPS administration interface for users, targets, access rules, sessions, audit logs, and deployment settings.' \
+            '- Persist administrator roles and web sessions in the gateway state database.' \
             >> "$notes"
           printf '\n## Container image\n\nImage: \x60%s\x60\n\nDigest: \x60%s\x60\n\n' "$IMAGE" "$DIGEST" >> "$notes"
           printf 'Install the matching \x60.ipk\x60 for opkg, or load the matching Docker archive with \x60docker load -i\x60. Verify package checksums with \x60SHA256SUMS\x60.\n' >> "$notes"

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>首次部署 · RDGWLite</title>
+  <link rel="stylesheet" href="/admin/style.css">
+  <script src="/admin/setup.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="brand">RDGWLite</div></header>
+<main class="setup">
+{{if .Done}}
+  <section class="panel">
+    <h1>配置已保存</h1>
+    <p>网关正在启动。使用刚创建的管理员账号登录控制台，查看网关和证书状态。</p>
+    {{if ne .Config.TLSMode "files"}}<p>ACME 自动签发可能需要一些时间。证书就绪后即可使用网关域名连接。</p>{{end}}
+    <a class="button primary" href="/admin/login">前往管理控制台</a>
+  </section>
+{{else if eq .Step 0}}
+  <section class="panel">
+    <h1>首次部署</h1>
+    <p>输入当前容器日志中的 <code>setup_code</code>。首次部署完成后，此入口会自动关闭。</p>
+    <p><code>docker compose -f compose.setup.yaml logs gateway</code></p>
+    {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+    <form method="post" action="/setup" class="stack">
+      <label>安装口令<input type="password" name="code" required autocomplete="off" autofocus></label>
+      <div><button class="primary">开始配置</button></div>
+    </form>
+  </section>
+{{else}}
+  <h1>首次部署</h1>
+  <ol class="setup-steps" aria-label="部署进度">
+    {{range $i, $title := .Titles}}
+    <li {{if eq $i $.Previous}}aria-current="step"{{end}}>{{$title}}</li>
+    {{end}}
+  </ol>
+  <section class="panel">
+    {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+    <form method="post" action="/setup/{{.Step}}" class="stack">
+    {{if eq .Step 1}}
+      <h2>网关与端口</h2>
+      <label>网关域名<input name="host" value="{{.Config.Host}}" placeholder="rdgw.example.net" maxlength="253" required></label>
+      <p class="help">使用远程桌面客户端可解析的域名。TLS 证书须覆盖该域名。</p>
+      <label>客户端 HTTPS 端口<input name="https" type="number" value="{{.Config.HTTPSPort}}" min="1" max="65535" required></label>
+      <p class="help">Docker 当前映射 TCP {{.HTTPSMap}}。存在前置端口转发时，填写客户端实际连接的端口。</p>
+      <label>客户端 UDP 端口<input name="udp" type="number" value="{{.Config.UDPPort}}" min="0" max="65535" required></label>
+      <p class="help">输入 0 关闭 UDP。Docker 当前映射 UDP {{.UDPMap}}。</p>
+    {{else if eq .Step 2}}
+      <h2>TLS 证书</h2>
+      <div class="field">
+        <label for="tls-mode">证书方式</label>
+        <select name="tls_mode" id="tls-mode">
+          <option value="files" {{if eq .Config.TLSMode "files"}}selected{{end}}>手动导入 PEM 证书</option>
+          <option value="acme" {{if eq .Config.TLSMode "acme"}}selected{{end}}>Let's Encrypt HTTP-01</option>
+          <option value="acme-dns" {{if eq .Config.TLSMode "acme-dns"}}selected{{end}}>Let's Encrypt DNS-01（Cloudflare）</option>
+        </select>
+      </div>
+      {{if .HasTLS}}<p>已填写证书或凭据。保持对应字段为空可继续使用当前值。</p>{{end}}
+      <div class="stack" data-tls-mode="files">
+        <div class="field"><label for="cert">完整证书链（PEM）</label><textarea id="cert" name="cert" rows="4" spellcheck="false"></textarea></div>
+        <div class="field"><label for="private-key">未加密的私钥（PEM）</label><textarea id="private-key" name="key" rows="4" spellcheck="false" autocomplete="off"></textarea></div>
+      </div>
+      <div class="stack" data-tls-mode="acme acme-dns">
+        <div class="field">
+          <label for="acme-env">ACME 环境</label>
+          <select name="acme_env" id="acme-env">
+            <option value="production" {{if ne .Config.ACMEEnv "staging"}}selected{{end}}>生产</option>
+            <option value="staging" {{if eq .Config.ACMEEnv "staging"}}selected{{end}}>测试</option>
+          </select>
+        </div>
+        <label>ACME 联系邮箱（可选）<input name="email" type="email" value="{{.Config.ACMEEmail}}" maxlength="254"></label>
+        <label class="check"><input type="checkbox" name="terms" {{if .Config.ACMETerms}}checked{{end}}> 我已阅读并接受 Let's Encrypt 服务条款</label>
+        <p class="help"><a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">查看 Let's Encrypt 服务条款</a></p>
+      </div>
+      <p class="notice" data-tls-mode="acme">公网 TCP 80 须转发至 Docker 宿主机的 TCP {{.HTTPMap}}，公开 DNS 须指向该入口。</p>
+      <div class="stack" data-tls-mode="acme-dns">
+        <label>Cloudflare 区域 ID<input name="zone" value="{{.Config.DNSZone}}" maxlength="32" spellcheck="false"></label>
+        <label>Cloudflare DNS API Token<input name="token" type="password" maxlength="511" autocomplete="off"></label>
+        <p class="help">为目标区域提供 DNS 编辑权限。</p>
+      </div>
+      <div class="field"><label for="ca">自签、私有或测试 CA 信任链（可选）</label><textarea id="ca" name="ca" rows="3" spellcheck="false"></textarea></div>
+      {{if .HasCA}}<label class="check"><input type="checkbox" name="clear_ca">清除已填写的 CA 信任链</label>{{end}}
+    {{else if eq .Step 3}}
+      <h2>访问与会话</h2>
+      <div class="field">
+        <label for="target-mode">目标模式</label>
+        <select id="target-mode" name="target_mode">
+          <option value="registered" {{if eq .Config.Policy.TargetMode "registered"}}selected{{end}}>登记目标，按用户或组授权</option>
+          <option value="direct" {{if eq .Config.Policy.TargetMode "direct"}}selected{{end}}>直连内网目标</option>
+        </select>
+      </div>
+      <div class="stack" data-target-mode="direct">
+        <div class="field">
+          <label for="direct-policy">直连模式的访问范围</label>
+          <select id="direct-policy" name="direct_policy">
+            <option value="any" {{if ne .Config.Policy.Policy "allowlist"}}selected{{end}}>网关可达的内网设备</option>
+            <option value="allowlist" {{if eq .Config.Policy.Policy "allowlist"}}selected{{end}}>仅允许白名单设备</option>
+          </select>
+        </div>
+        <div class="field"><label for="setup-allowlist">设备白名单</label><textarea id="setup-allowlist" name="allowlist" rows="4" spellcheck="false">{{.Config.Policy.Allowlist}}</textarea></div>
+        <p class="help">每行填写一个 IP 或主机名。选择白名单模式时至少填写一项。</p>
+      </div>
+      <label>会话空闲超时<input name="idle" value="{{.Config.Policy.Idle}}" maxlength="48" required></label>
+      <p class="help">例如 30s、10m、2h，输入 0 可禁用。</p>
+      <div class="fields">
+        <label>全局会话上限<input name="max_sessions" type="number" value="{{.Config.MaxSessions}}" min="1" max="128" required></label>
+        <label>单用户会话上限<input name="per_user" type="number" value="{{.Config.PerUser}}" min="1" max="128" required></label>
+        <label>客户端连接上限<input name="max_clients" type="number" value="{{.Config.MaxClients}}" min="2" max="1024" required></label>
+      </div>
+      <p class="help">单用户会话上限须在全局上限以内，客户端连接上限至少为全局会话上限的两倍。</p>
+      <label class="check"><input name="cbt" type="checkbox" {{if .Config.RequireCBT}}checked{{end}}>要求 NTLM 通道绑定（CBT）</label>
+    {{else if eq .Step 4}}
+      <h2>首个管理员</h2>
+      <p>此账号可登录 Web 控制台，并可在用户管理中设定其他管理员。</p>
+      <label>网关用户名<input name="username" value="{{.Username}}" pattern="[A-Za-z][A-Za-z0-9._\-]{0,31}" maxlength="32" autocomplete="username" required></label>
+      <label>网关密码<input name="password" type="password" minlength="8" maxlength="32" autocomplete="new-password" {{if not .HasPassword}}required{{end}}></label>
+      <label>确认密码<input name="confirmation" type="password" minlength="8" maxlength="32" autocomplete="new-password" {{if not .HasPassword}}required{{end}}></label>
+      {{if .HasPassword}}<p class="help">保留该用户名并将密码留空，可继续使用已设置的密码。</p>{{end}}
+    {{else if eq .Step 5}}
+      <h2>远程桌面目标</h2>
+      {{if eq .Config.Policy.TargetMode "direct"}}
+      <p>已选择内网直连，可在客户端直接填写允许访问的目标。完成部署后可在控制台登记目标。</p>
+      {{else}}
+      <p>可以先登记一台远程桌面主机，或完成部署后再在控制台添加。</p>
+      <label>目标 ID<input name="id" value="{{with .Target}}{{.ID}}{{end}}" maxlength="32" placeholder="pc01" required></label>
+      <label>客户端别名<input name="name" value="{{with .Target}}{{.Name}}{{end}}" maxlength="253" placeholder="pc01.example.net" required></label>
+      <label>目标地址与端口<input name="address" value="{{with .Target}}{{.Address}}{{end}}" maxlength="260" placeholder="192.168.1.20:3389" required></label>
+      <label>客户端端口<input name="port" type="number" value="{{if .Target}}{{.Target.Port}}{{else}}3389{{end}}" min="1" max="65535" required></label>
+      <label>允许的目标 CIDR（逗号分隔）<input name="networks" value="{{.Networks}}" maxlength="1500" placeholder="使用 DNS 地址时必填"></label>
+      <label class="check"><input name="grant" type="checkbox" {{if .GrantTarget}}checked{{end}}>允许首个管理员通过网关连接这个目标</label>
+      {{end}}
+    {{else}}
+      <h2>确认并启动</h2>
+      <dl class="metrics">
+        <div><dt>网关域名</dt><dd>{{.Config.Host}}</dd></div>
+        <div><dt>客户端 HTTPS 端口</dt><dd>{{.Config.HTTPSPort}}</dd></div>
+        <div><dt>客户端 UDP 端口</dt><dd>{{if eq .Config.UDPPort "0"}}关闭{{else}}{{.Config.UDPPort}}{{end}}</dd></div>
+        <div><dt>TLS 证书</dt><dd>{{if eq .Config.TLSMode "files"}}导入 PEM{{else if eq .Config.TLSMode "acme"}}HTTP-01{{else}}DNS-01{{end}}</dd></div>
+        {{if ne .Config.TLSMode "files"}}
+        <div><dt>ACME 环境</dt><dd>{{if eq .Config.ACMEEnv "staging"}}测试{{else}}生产{{end}}</dd></div>
+        {{with .Config.ACMEEmail}}<div><dt>ACME 联系邮箱</dt><dd>{{.}}</dd></div>{{end}}
+        {{with .Config.DNSZone}}<div><dt>Cloudflare 区域 ID</dt><dd>{{.}}</dd></div>{{end}}
+        {{end}}
+        <div><dt>目标模式</dt><dd>{{if eq .Config.Policy.TargetMode "direct"}}直连{{else}}登记授权{{end}}{{if eq .Config.Policy.Policy "allowlist"}} · 白名单{{end}}</dd></div>
+        <div><dt>空闲超时</dt><dd>{{.Config.Policy.Idle}}</dd></div>
+        <div><dt>会话上限（全局 / 每用户）</dt><dd>{{.Config.MaxSessions}} / {{.Config.PerUser}}</dd></div>
+        <div><dt>客户端连接上限</dt><dd>{{.Config.MaxClients}}</dd></div>
+        <div><dt>NTLM 通道绑定</dt><dd>{{if .Config.RequireCBT}}必需{{else}}可选{{end}}</dd></div>
+        <div><dt>首个管理员</dt><dd>{{.Username}}</dd></div>
+        {{with .Target}}<div><dt>初始目标</dt><dd>{{.Name}} → {{.Address}}</dd></div>
+        <div><dt>首个管理员的目标访问权限</dt><dd>{{if $.GrantTarget}}已授予{{else}}待设置{{end}}</dd></div>{{end}}
+      </dl>
+      <p>启动后安装口令失效。配置、证书和账号将保存在此 Docker 数据卷内。</p>
+    {{end}}
+      <div class="actions setup-actions">
+        {{if gt .Previous 0}}<a class="button" href="/setup/{{.Previous}}">上一步</a>{{end}}
+        {{if eq .Step 6}}
+        <button class="primary">保存并启动</button>
+        {{else}}
+        <button class="primary">下一步</button>
+        {{if and (eq .Step 5) (eq .Config.Policy.TargetMode "registered")}}<button name="action" value="skip" formnovalidate>稍后添加目标</button>{{end}}
+        {{end}}
+      </div>
+    </form>
+  </section>
+{{end}}
+</main>
+</body>
+</html>

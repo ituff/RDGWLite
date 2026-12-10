@@ -190,6 +190,9 @@ func (s *store) initialize(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, auditSchema); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, adminSchema); err != nil {
+		return err
+	}
 	var a sealedAccount
 	err = tx.QueryRowContext(ctx, "SELECT username,secret FROM users ORDER BY username LIMIT 1").Scan(&a.name, &a.blob)
 	if err == nil {
@@ -233,6 +236,12 @@ func (s *store) unseal(user string, blob []byte, version byte) ([]byte, error) {
 func (s *store) checkPassword(ctx context.Context, user string, now time.Time,
 	verify func([]byte) ntVerification,
 ) (allowed bool, newlyLockedUntil time.Time, err error) {
+	return s.checkAccountPassword(ctx, user, now, verify, nil)
+}
+
+func (s *store) checkAccountPassword(ctx context.Context, user string, now time.Time,
+	verify func([]byte) ntVerification, webSession []byte,
+) (allowed bool, newlyLockedUntil time.Time, err error) {
 	// The immediate transaction orders verification and updates against concurrent
 	// attempts, password changes and administrative disable or unlock.
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -246,7 +255,9 @@ func (s *store) checkPassword(ctx context.Context, user string, now time.Time,
 	err = tx.QueryRowContext(ctx, `
 SELECT u.secret, COALESCE(f.failures,0), COALESCE(f.window_start,0), COALESCE(f.locked_until,0)
 FROM users u LEFT JOIN login_failures f USING(username)
-WHERE u.username=? AND u.enabled=1`, user).Scan(&value, &failures, &windowStart, &lockedUntil)
+WHERE u.username=? AND u.enabled=1
+AND (? OR EXISTS (SELECT 1 FROM web_admins a WHERE a.username=u.username))`,
+		user, webSession == nil).Scan(&value, &failures, &windowStart, &lockedUntil)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && lockedUntil > now.Unix()) {
 		verify(make([]byte, 16))
 		return false, time.Time{}, nil
@@ -261,11 +272,17 @@ WHERE u.username=? AND u.enabled=1`, user).Scan(&value, &failures, &windowStart,
 	defer clear(hash)
 	switch verify(hash) {
 	case ntVerified:
-		if failures == 0 {
-			return true, time.Time{}, nil
+		if failures != 0 {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM login_failures WHERE username=?", user); err != nil {
+				return false, time.Time{}, err
+			}
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM login_failures WHERE username=?", user); err != nil {
-			return false, time.Time{}, err
+		if webSession != nil {
+			if err := saveAdminSession(ctx, tx, user, webSession, now); err != nil {
+				return false, time.Time{}, err
+			}
+		} else if failures == 0 {
+			return true, time.Time{}, nil
 		}
 		err := tx.Commit()
 		return err == nil, time.Time{}, err
@@ -278,6 +295,9 @@ WHERE u.username=? AND u.enabled=1`, user).Scan(&value, &failures, &windowStart,
 		if failures >= passwordFailureLimit {
 			newlyLockedUntil = now.Add(passwordLockDuration).UTC().Truncate(time.Second)
 			lockedUntil = newlyLockedUntil.Unix()
+			if _, err := tx.ExecContext(ctx, "DELETE FROM web_sessions WHERE username=?", user); err != nil {
+				return false, time.Time{}, err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO login_failures(username, failures, window_start, locked_until) VALUES(?,?,?,?)

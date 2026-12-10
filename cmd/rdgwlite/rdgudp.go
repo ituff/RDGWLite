@@ -47,7 +47,7 @@ func (s *session) offerUDP(endpoint string) []byte {
 	}
 	s.udpCookie = cookie
 	g.udpSessions[cookie] = &udpAuthorization{session: s, endpoint: endpoint, expires: time.Now().Add(udpCookieLife)}
-	if !g.settings.directTargets {
+	if !s.direct {
 		s.udpReady.Store(true)
 	}
 	return cookie[:]

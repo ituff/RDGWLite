@@ -1,0 +1,6 @@
+services:
+  gateway:
+    environment:
+      RDGWLITE_ADMIN_LISTEN: ":9443"
+    ports:
+      - "${RDGWLITE_ADMIN_BIND_IP:-127.0.0.1}:${RDGWLITE_ADMIN_PORT:-9443}:9443"

@@ -6,9 +6,9 @@
 python3 openwrt/build-ipk.py
 ```
 
-构建机需要 Python 3 和 Go 1.26 或更新版本。用 `--architecture` 选择设备架构，用 `--version` 指定网关版本号，例如 `0.1.0-rc.4`。版本标签的 [GitHub Release](https://github.com/ituff/RDGWLite/releases) 提供 `x86_64`、`aarch64_generic`、`aarch64_cortex-a53`、`aarch64_cortex-a72` 和 `aarch64_cortex-a76` 安装包及 `SHA256SUMS`。
+构建机需要 Python 3 和 Go 1.26 或更新版本。用 `--architecture` 选择设备架构，用 `--version` 指定网关版本号，例如 `0.1.0-rc.5`。版本标签的 [GitHub Release](https://github.com/ituff/RDGWLite/releases) 提供 `x86_64`、`aarch64_generic`、`aarch64_cortex-a53`、`aarch64_cortex-a72` 和 `aarch64_cortex-a76` 安装包及 `SHA256SUMS`。
 
-将安装包上传到路由器后，通过 LuCI 软件包页面安装，或在 SSH 里执行 `opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.4-5_x86_64.ipk`。安装会重启 `rpcd` 以注册管理接口，LuCI 连接可能短暂中断。重新登录 LuCI 后打开 **服务 → RDGWLite**。
+将安装包上传到路由器后，通过 LuCI 软件包页面安装，或在 SSH 里执行 `opkg install /tmp/luci-app-rdgwlite_0.1.0-rc.5-5_x86_64.ipk`。安装会重启 `rpcd` 以注册管理接口，LuCI 连接可能短暂中断。重新登录 LuCI 后打开 **服务 → RDGWLite**。
 
 1. 输入网关完整域名和 HTTPS 监听端口，通常用 `8443`。有端口转发时，可以把客户端端口设为 `443`，并把该端口转发到选定的本地端口。监听地址可以填写路由器的 LAN 或 VPN IP。**会话空闲断开时间**默认是 `0` 分钟，表示网关不因空闲断开。设为正数可启用空闲超时。断开连接后保留远程桌面和程序的时长由目标 Windows 主机的远程桌面会话策略决定。
 2. 手动模式下，先保存并应用网关域名，再导入完整 PEM 证书链和未加密的 PEM 私钥。私有 CA 的证书可以随同导入，Windows 客户端也需要信任该 CA。开启网关并保存应用即可启动。替换运行中的证书后，点击 **重启网关** 应用。

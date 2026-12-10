@@ -109,17 +109,22 @@ func (r *rates) take(key string, max int) bool {
 }
 
 type gateway struct {
-	settings    settings
-	store       *store
-	log         *slog.Logger
-	rates       rates
-	resolver    ipResolver
-	dial        func(context.Context, string, string) (net.Conn, error)
-	mu          sync.Mutex
-	sessions    map[string]*session // indexed by normalized RDG GUID
-	udpSessions map[udpCookie]*udpAuthorization
-	perUser     map[string]int
-	draining    bool
+	settings           settings
+	webSettings        atomic.Pointer[settings]
+	configMu           sync.Mutex
+	deploymentRestart  chan *restartForDeployment
+	deploying          bool // protected by configMu
+	deploymentReverted bool
+	store              *store
+	log                *slog.Logger
+	rates              rates
+	resolver           ipResolver
+	dial               func(context.Context, string, string) (net.Conn, error)
+	mu                 sync.Mutex
+	sessions           map[string]*session // indexed by normalized RDG GUID
+	udpSessions        map[udpCookie]*udpAuthorization
+	perUser            map[string]int
+	draining           bool
 }
 
 func newGateway(s settings, database *store, log *slog.Logger) *gateway {
@@ -129,8 +134,16 @@ func newGateway(s settings, database *store, log *slog.Logger) *gateway {
 		rates:    rates{entries: make(map[string]rateWindow)},
 		resolver: net.DefaultResolver, dial: dialer.DialContext,
 		sessions: make(map[string]*session), perUser: make(map[string]int),
-		udpSessions: make(map[udpCookie]*udpAuthorization),
+		udpSessions:       make(map[udpCookie]*udpAuthorization),
+		deploymentRestart: make(chan *restartForDeployment, 1),
 	}
+}
+
+func (g *gateway) runtimeSettings() *settings {
+	if current := g.webSettings.Load(); current != nil {
+		return current
+	}
+	return &g.settings
 }
 
 func (g *gateway) event(event, id, src, user, resource, result string, duration time.Duration) {
@@ -311,6 +324,8 @@ type session struct {
 	lastData               atomic.Int64
 	udpCookie              udpCookie // protected by g.mu
 	udpReady               atomic.Bool
+	idle                   time.Duration
+	direct                 bool // set by the channel goroutine when it opens the target
 }
 
 type sessionView struct {
@@ -333,7 +348,7 @@ func (g *gateway) reserve(id, user, source, kind string) (*session, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &session{g: g, id: id, user: user, source: source, kind: kind,
-		created: time.Now(), ctx: ctx, cancel: cancel}
+		created: time.Now(), ctx: ctx, cancel: cancel, idle: g.runtimeSettings().idle}
 	g.sessions[id] = s
 	g.perUser[user]++
 	return s, nil
@@ -378,7 +393,7 @@ func (s *session) stop(reason string) {
 }
 
 func (s *session) watch() {
-	idle := s.g.settings.idle
+	idle := s.idle
 	if idle == 0 {
 		timer := time.NewTimer(time.Until(s.created.Add(setupTimeout)))
 		defer timer.Stop()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,10 +25,11 @@ import (
 	"golang.org/x/term"
 )
 
-var release = "0.1.0-rc.4"
+var release = "0.1.0-rc.5"
 
 const usage = `rdgwlite serve | version | keygen PATH | health [--live] | doctor [--probe]
 rdgwlite user add|passwd|enable|disable|unlock|remove NAME | user list
+rdgwlite user admin|unadmin NAME
 rdgwlite group add|remove NAME | group list | group member add|remove GROUP USER
 rdgwlite target add ID --name ALIAS --address HOST:PORT [--port 3389] [--networks CIDR,CIDR]
 rdgwlite target list | target remove ID | rdp export ID
@@ -60,6 +62,9 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "openwrt" {
 		return openWrtCommand(ctx, args[1:])
 	}
+	if env("SETUP", "") == "true" {
+		return runManaged(ctx, args)
+	}
 	s, err := loadSettings()
 	if err != nil {
 		return err
@@ -78,6 +83,20 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer database.db.Close()
+	return runWithStore(ctx, args, s, database)
+}
+
+func runWithStore(ctx context.Context, args []string, s settings, database *store) error {
+	if args[0] == "rdp" || args[0] == "doctor" {
+		config, err := activeDeployment(ctx, database)
+		if err != nil {
+			return err
+		}
+		s, err = config.apply(s)
+		if err != nil {
+			return err
+		}
+	}
 	switch args[0] {
 	case "serve":
 		if len(args) == 1 {
@@ -97,7 +116,7 @@ func run(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
-			t, err := scanTarget(database.db.QueryRowContext(ctx, "SELECT id,name,port,address,networks FROM targets WHERE id=?", id))
+			t, err := database.targetByID(ctx, id)
 			if err != nil {
 				return err
 			}
@@ -170,8 +189,12 @@ func validatedPasswordHash(password string) ([]byte, error) {
 	return ntPasswordHash(password), nil
 }
 
-func (s *store) change(ctx context.Context, query string, args ...any) error {
-	res, err := s.db.ExecContext(ctx, query, args...)
+type sqlExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func change(ctx context.Context, db sqlExecer, query string, args ...any) error {
+	res, err := db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -180,6 +203,10 @@ func (s *store) change(ctx context.Context, query string, args ...any) error {
 		return errors.New("no matching record")
 	}
 	return err
+}
+
+func (s *store) change(ctx context.Context, query string, args ...any) error {
+	return change(ctx, s.db, query, args...)
 }
 
 func (s *store) list(ctx context.Context, query string) error {
@@ -220,6 +247,7 @@ func (s *store) queryList(ctx context.Context, query string) ([]map[string]any, 
 }
 
 const listUsersQuery = `SELECT u.username,u.enabled,
+ EXISTS (SELECT 1 FROM web_admins a WHERE a.username=u.username) AS admin,
  CASE WHEN f.locked_until>unixepoch() THEN strftime('%Y-%m-%dT%H:%M:%SZ',f.locked_until,'unixepoch') END AS locked_until
  FROM users u LEFT JOIN login_failures f USING(username) ORDER BY u.username`
 
@@ -228,13 +256,15 @@ func usersCommand(ctx context.Context, s *store, args []string) error {
 		return s.list(ctx, listUsersQuery)
 	}
 	if len(args) != 2 {
-		return errors.New("use user add|passwd|enable|disable|unlock|remove NAME or user list")
+		return errors.New("use user add|passwd|enable|disable|unlock|remove|admin|unadmin NAME or user list")
 	}
 	user, err := identifier(args[1])
 	if err != nil {
 		return err
 	}
 	switch args[0] {
+	case "admin", "unadmin":
+		return s.changeAdminUser(ctx, args[0], user, false)
 	case "add", "passwd":
 		hash, err := passwordHash()
 		if err != nil {
@@ -259,14 +289,18 @@ func (s *store) setUserPassword(ctx context.Context, user string, hash []byte, c
 }
 
 func (s *store) changeUser(ctx context.Context, action, user string) error {
+	return changeUser(ctx, s.db, action, user)
+}
+
+func changeUser(ctx context.Context, db sqlExecer, action, user string) error {
 	switch action {
 	case "enable", "disable":
-		return s.change(ctx, "UPDATE users SET enabled=? WHERE username=?", action == "enable", user)
+		return change(ctx, db, "UPDATE users SET enabled=? WHERE username=?", action == "enable", user)
 	case "unlock":
-		_, err := s.db.ExecContext(ctx, "DELETE FROM login_failures WHERE username=?", user)
+		_, err := db.ExecContext(ctx, "DELETE FROM login_failures WHERE username=?", user)
 		return err
 	case "remove":
-		return s.change(ctx, "DELETE FROM users WHERE username=?", user)
+		return change(ctx, db, "DELETE FROM users WHERE username=?", user)
 	default:
 		return errors.New("unknown user command")
 	}
@@ -274,8 +308,7 @@ func (s *store) changeUser(ctx context.Context, action, user string) error {
 
 func groupsCommand(ctx context.Context, s *store, args []string) error {
 	if len(args) == 1 && args[0] == "list" {
-		return s.list(ctx, `SELECT g.id, m.username FROM groups g
- LEFT JOIN members m ON m.group_id=g.id ORDER BY g.id,m.username`)
+		return s.list(ctx, listGroupsQuery)
 	}
 	if len(args) == 2 {
 		id, err := identifier(args[1])
@@ -284,9 +317,9 @@ func groupsCommand(ctx context.Context, s *store, args []string) error {
 		}
 		switch args[0] {
 		case "add":
-			return s.change(ctx, "INSERT INTO groups VALUES(?)", id)
+			return s.changeGroup(ctx, id, true)
 		case "remove":
-			return s.change(ctx, "DELETE FROM groups WHERE id=?", id)
+			return s.changeGroup(ctx, id, false)
 		}
 	}
 	if len(args) == 4 && args[0] == "member" {
@@ -300,12 +333,30 @@ func groupsCommand(ctx context.Context, s *store, args []string) error {
 		}
 		switch args[1] {
 		case "add":
-			return s.change(ctx, "INSERT INTO members VALUES(?,?) ON CONFLICT DO NOTHING", group, user)
+			return s.changeMember(ctx, group, user, true)
 		case "remove":
-			return s.change(ctx, "DELETE FROM members WHERE group_id=? AND username=?", group, user)
+			return s.changeMember(ctx, group, user, false)
 		}
 	}
 	return errors.New("use group add|remove NAME, group list or group member add|remove GROUP USER")
+}
+
+func (s *store) changeGroup(ctx context.Context, id string, create bool) error {
+	if create {
+		return s.change(ctx, "INSERT INTO groups VALUES(?)", id)
+	}
+	return s.change(ctx, "DELETE FROM groups WHERE id=?", id)
+}
+
+func (s *store) changeMember(ctx context.Context, group, user string, add bool) error {
+	if add {
+		return s.change(ctx, "INSERT INTO members VALUES(?,?) ON CONFLICT DO NOTHING", group, user)
+	}
+	return s.change(ctx, "DELETE FROM members WHERE group_id=? AND username=?", group, user)
+}
+
+func (s *store) targetByID(ctx context.Context, id string) (target, error) {
+	return scanTarget(s.db.QueryRowContext(ctx, "SELECT id,name,port,address,networks FROM targets WHERE id=?", id))
 }
 
 func targetsCommand(ctx context.Context, s *store, args []string) error {
@@ -334,18 +385,31 @@ func targetsCommand(ctx context.Context, s *store, args []string) error {
 	if err != nil {
 		return err
 	}
+	return s.saveTarget(ctx, t, false)
+}
+
+func (s *store) saveTarget(ctx context.Context, t target, update bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if _, err = t.resolve(ctx, net.DefaultResolver); err != nil {
+	if _, err := t.resolve(ctx, net.DefaultResolver); err != nil {
 		return err
+	}
+	if update {
+		return s.change(ctx, "UPDATE targets SET name=?,port=?,address=?,networks=? WHERE id=?",
+			t.Name, t.Port, t.Address, strings.Join(t.Networks, ","), t.ID)
 	}
 	return s.change(ctx, "INSERT INTO targets(id,name,port,address,networks) VALUES(?,?,?,?,?)", t.ID, t.Name, t.Port, t.Address, strings.Join(t.Networks, ","))
 }
 
+const listGroupsQuery = `SELECT g.id, m.username FROM groups g
+ LEFT JOIN members m ON m.group_id=g.id ORDER BY g.id,m.username`
+
+const listAccessQuery = `SELECT 'user' AS kind,username AS name,target FROM user_access
+ UNION ALL SELECT 'group',group_id,target FROM group_access ORDER BY kind,name,target`
+
 func accessCommand(ctx context.Context, s *store, args []string) error {
 	if len(args) == 1 && args[0] == "list" {
-		return s.list(ctx, `SELECT 'user' AS kind,username AS name,target FROM user_access
- UNION ALL SELECT 'group',group_id,target FROM group_access ORDER BY kind,name,target`)
+		return s.list(ctx, listAccessQuery)
 	}
 	if len(args) == 0 || (args[0] != "grant" && args[0] != "revoke") {
 		return errors.New("use access grant|revoke (--user NAME | --group NAME) --target ID")
@@ -364,15 +428,23 @@ func accessCommand(ctx context.Context, s *store, args []string) error {
 	if err != nil {
 		return err
 	}
-	table, column, input := "user_access", "username", *user
+	input := *user
 	if *group != "" {
-		table, column, input = "group_access", "group_id", *group
+		input = *group
 	}
 	principal, err := identifier(input)
 	if err != nil {
 		return err
 	}
-	if args[0] == "grant" {
+	return s.changeAccess(ctx, principal, target, *group != "", args[0] == "grant")
+}
+
+func (s *store) changeAccess(ctx context.Context, principal, target string, group, grant bool) error {
+	table, column := "user_access", "username"
+	if group {
+		table, column = "group_access", "group_id"
+	}
+	if grant {
 		return s.change(ctx, "INSERT INTO "+table+" VALUES(?,?) ON CONFLICT DO NOTHING", principal, target)
 	}
 	return s.change(ctx, "DELETE FROM "+table+" WHERE "+column+"=? AND target=?", principal, target)

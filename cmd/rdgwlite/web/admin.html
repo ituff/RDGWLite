@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · RDGWLite</title>
+  <link rel="stylesheet" href="/admin/style.css">
+  <script src="/admin/actions.js" defer></script>
+  {{if eq .Page "deployment"}}<script src="/admin/setup.js" defer></script>{{end}}
+</head>
+<body>
+{{if eq .Page "login"}}
+<main class="sign-in">
+  <div class="brand">RDGWLite</div>
+  <h1>管理员登录</h1>
+  <p>使用具有管理员权限的网关账号。</p>
+  {{template "message" .}}
+  <form method="post" action="/admin/login" class="stack">
+    <label>网关用户名<input name="username" autocomplete="username" maxlength="32" required autofocus></label>
+    <label>网关密码<input type="password" name="password" autocomplete="current-password" maxlength="32" required></label>
+    <button class="primary">登录</button>
+  </form>
+</main>
+{{else}}
+<header class="top">
+  <div class="brand">RDGWLite</div>
+  <form method="post" action="/admin/logout"><span>{{.User}}</span><button>退出登录</button></form>
+</header>
+<div class="layout">
+  <nav aria-label="管理界面">
+    <a href="/admin/status" {{if eq .Page "status"}}aria-current="page"{{end}}>运行状态</a>
+    <a href="/admin/settings" {{if or (eq .Page "settings") (eq .Page "deployment") (eq .Page "deployment-applying")}}aria-current="page"{{end}}>网关设置</a>
+    <a href="/admin/users" {{if eq .Page "users"}}aria-current="page"{{end}}>用户管理</a>
+    <a href="/admin/targets" {{if eq .Page "targets"}}aria-current="page"{{end}}>设备与授权</a>
+    <a href="/admin/logs" {{if eq .Page "logs"}}aria-current="page"{{end}}>访问日志</a>
+    <a href="/admin/about" {{if eq .Page "about"}}aria-current="page"{{end}}>关于</a>
+  </nav>
+  <main class="content">
+    <h1>{{.Title}}</h1>
+    {{template "message" .}}
+    {{if eq .Page "status"}}{{template "status" .}}{{end}}
+    {{if eq .Page "settings"}}{{template "settings" .}}{{end}}
+    {{if eq .Page "deployment"}}{{template "deployment" .}}{{end}}
+    {{if eq .Page "deployment-applying"}}{{template "deployment-applying" .}}{{end}}
+    {{if eq .Page "users"}}{{template "users" .}}{{end}}
+    {{if eq .Page "targets"}}{{template "targets" .}}{{end}}
+    {{if eq .Page "logs"}}{{template "logs" .}}{{end}}
+    {{if eq .Page "about"}}{{template "about" .}}{{end}}
+    <footer>RDGWLite {{.Release}}</footer>
+  </main>
+</div>
+{{end}}
+</body>
+</html>
+
+{{define "message"}}
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{else if .Saved}}<p class="notice" role="status">操作成功。</p>{{end}}
+{{end}}
+
+{{define "about"}}
+<section class="panel">
+  <dl class="metrics">
+    <div><dt>当前版本</dt><dd>{{.Release}}</dd></div>
+    <div><dt>作者</dt><dd><a href="https://github.com/ituff" target="_blank" rel="noopener noreferrer">ituff</a></dd></div>
+    <div><dt>项目</dt><dd><a href="https://github.com/ituff/RDGWLite" target="_blank" rel="noopener noreferrer">GitHub 仓库</a></dd></div>
+    <div><dt>开源许可</dt><dd><a href="https://github.com/ituff/RDGWLite/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GNU GPL v3.0</a></dd></div>
+  </dl>
+  <figure class="author-wechat">
+    <figcaption>作者微信公众号「ONE生产力」</figcaption>
+    <img src="/admin/wechat-one.png" alt="作者微信公众号「ONE生产力」二维码" width="444" height="162">
+  </figure>
+</section>
+{{end}}
+
+{{define "status"}}
+<section class="panel">
+  <dl class="metrics">
+    <div><dt>网关状态</dt><dd>{{if .Status.Draining}}暂停接受新会话{{else if .Status.Ready}}运行正常{{else}}服务未就绪{{end}}</dd></div>
+    <div><dt>活动会话</dt><dd>{{.Status.Active}}</dd></div>
+    <div><dt>TLS 证书到期（UTC）</dt><dd>{{if .Status.Certificate.Expires.IsZero}}—{{else}}{{date .Status.Certificate.Expires}}{{end}}</dd></div>
+  </dl>
+  {{if .Status.Certificate.Warning}}<p class="notice error">{{.Status.Certificate.Warning}}</p>{{end}}
+  <form method="post" action="/admin/status" class="actions">
+    {{if .Status.Draining}}
+    <button name="action" value="resume" class="primary">恢复接入</button>
+    {{else}}
+    <button name="action" value="drain">暂停新会话</button>
+    {{end}}
+    <a class="button" href="/admin/status">刷新状态</a>
+  </form>
+</section>
+<section class="panel">
+  <h2>当前会话</h2>
+  {{if .Sessions}}
+  <div class="table-scroll"><table>
+    <thead><tr><th>网关用户</th><th>来源</th><th>目标</th><th>传输</th><th>开始时间（UTC）</th><th>操作</th></tr></thead>
+    <tbody>{{range .Sessions}}<tr>
+      <td>{{.User}}</td><td>{{.Source}}</td><td>{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
+      <td>{{.Transport}}</td><td>{{date .Created}}</td>
+      <td><form method="post" action="/admin/status">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <button name="action" value="terminate" class="danger" data-confirm="断开此远程桌面会话？">断开</button>
+      </form></td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p>暂无活动会话。</p>{{end}}
+</section>
+{{end}}
+
+{{define "settings"}}
+<section class="panel">
+  <h2>目标访问与会话</h2>
+  <form method="post" action="/admin/settings" class="stack settings">
+    <div class="field">
+      <label for="target-mode">目标模式</label>
+      <select id="target-mode" name="target_mode">
+        <option value="registered" {{if eq .Settings.TargetMode "registered"}}selected{{end}}>登记目标，按用户或组授权</option>
+        <option value="direct" {{if eq .Settings.TargetMode "direct"}}selected{{end}}>直连内网目标</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="direct-policy">直连模式的访问范围</label>
+      <select id="direct-policy" name="direct_policy">
+        <option value="any" {{if ne .Settings.Policy "allowlist"}}selected{{end}}>网关可达的内网设备</option>
+        <option value="allowlist" {{if eq .Settings.Policy "allowlist"}}selected{{end}}>仅允许白名单设备</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="allowlist">设备白名单</label>
+      <textarea id="allowlist" name="allowlist" rows="5" spellcheck="false" aria-describedby="allowlist-help">{{.Settings.Allowlist}}</textarea>
+    </div>
+    <p class="help" id="allowlist-help">每行填写一个 IP 或主机名，不含端口。选择白名单模式时至少填写一项。</p>
+    <label>会话空闲超时<input name="idle" value="{{.Settings.Idle}}" required maxlength="48" aria-describedby="idle-help"></label>
+    <p class="help" id="idle-help">输入 0 可禁用，或使用 30s、10m、2h。保存后适用于新会话。</p>
+    <div><button class="primary">保存设置</button></div>
+  </form>
+</section>
+<section class="panel">
+  <h2>Docker 部署设置</h2>
+  <dl class="metrics">
+    <div><dt>网关地址</dt><dd>{{.Authority}}</dd></div>
+    <div><dt>TLS 证书模式</dt><dd>{{.Mode}}</dd></div>
+    <div><dt>客户端 UDP 端口</dt><dd>{{if .Status.UDPPort}}{{.Status.UDPPort}}{{else}}关闭{{end}}</dd></div>
+    <div><dt>NTLM 通道绑定</dt><dd>{{if .CBT}}必需{{else}}可选{{end}}</dd></div>
+  </dl>
+  <a class="button primary" href="/admin/deployment">编辑部署设置</a>
+</section>
+{{end}}
+
+{{define "deployment"}}
+{{if .DeploymentReverted}}<p class="notice error" role="alert">上次配置未能启动，已恢复原有设置。请检查端口配置和容器日志。</p>{{end}}
+<form method="post" action="/admin/deployment">
+  <section class="panel">
+    <h2>网关地址与连接</h2>
+    <div class="stack settings">
+      <label>网关域名<input name="host" value="{{.Deployment.Host}}" required maxlength="253" spellcheck="false"></label>
+      <label>客户端 HTTPS 端口<input name="https" type="number" value="{{.Deployment.HTTPSPort}}" required min="1" max="65535"></label>
+      <label>客户端 UDP 端口<input name="udp" type="number" value="{{.Deployment.UDPPort}}" required min="0" max="65535"></label>
+      <p class="help">UDP 填 0 即关闭。宿主机端口映射由 Compose 管理。启用 UDP 时，需发布容器的 UDP 监听端口。</p>
+      <label class="check"><input type="checkbox" name="cbt" {{if .Deployment.RequireCBT}}checked{{end}}>要求 NTLM 通道绑定（CBT）</label>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>TLS 证书</h2>
+    <div class="stack settings">
+      <div class="field">
+        <label for="tls-mode">证书方式</label>
+        <select id="tls-mode" name="tls_mode">
+          <option value="files" {{if eq .Deployment.TLSMode "files"}}selected{{end}}>导入 PEM 证书</option>
+          <option value="acme" {{if eq .Deployment.TLSMode "acme"}}selected{{end}}>Let's Encrypt HTTP-01</option>
+          <option value="acme-dns" {{if eq .Deployment.TLSMode "acme-dns"}}selected{{end}}>Let's Encrypt DNS-01（Cloudflare）</option>
+        </select>
+      </div>
+      <div class="stack" data-tls-mode="files">
+        <div class="field"><label for="deployment-cert">完整证书链（PEM）</label><textarea id="deployment-cert" name="cert" rows="4" spellcheck="false"></textarea></div>
+        <div class="field"><label for="deployment-key">未加密的私钥（PEM）</label><textarea id="deployment-key" name="key" rows="4" autocomplete="off" spellcheck="false"></textarea></div>
+        <p class="help">同时填写证书和私钥可替换现有文件。两项都留空时沿用当前文件。</p>
+      </div>
+      <div class="stack" data-tls-mode="acme acme-dns">
+        <div class="field">
+          <label for="deployment-acme-env">ACME 环境</label>
+          <select id="deployment-acme-env" name="acme_env">
+            <option value="production" {{if ne .Deployment.ACMEEnv "staging"}}selected{{end}}>生产</option>
+            <option value="staging" {{if eq .Deployment.ACMEEnv "staging"}}selected{{end}}>测试</option>
+          </select>
+        </div>
+        <label>ACME 联系邮箱（可选）<input name="email" type="email" value="{{.Deployment.ACMEEmail}}" maxlength="254"></label>
+        <label class="check"><input type="checkbox" name="terms" {{if .Deployment.ACMETerms}}checked{{end}}>我已阅读并接受 Let's Encrypt 服务条款</label>
+        <p class="help"><a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">查看 Let's Encrypt 服务条款</a></p>
+      </div>
+      <p class="notice" data-tls-mode="acme">HTTP-01 要求公网 TCP 80 能到达容器的 ACME 验证端口。</p>
+      <div class="stack" data-tls-mode="acme-dns">
+        <label>Cloudflare 区域 ID<input name="zone" value="{{.Deployment.DNSZone}}" maxlength="32" spellcheck="false"></label>
+        <label>Cloudflare DNS API Token<input name="token" type="password" autocomplete="off" maxlength="258" {{if .HasToken}}placeholder="留空保留当前 Token"{{end}}></label>
+      </div>
+      <div class="field"><label for="deployment-ca">私有或测试 CA 信任链（可选）</label><textarea id="deployment-ca" name="ca" rows="3" spellcheck="false"></textarea></div>
+      {{if .HasCA}}<label class="check"><input type="checkbox" name="clear_ca">清除当前自定义 CA 信任链</label>{{end}}
+    </div>
+  </section>
+  <p>保存后网关会重载，活动远程桌面会话将断开。</p>
+  <div class="actions">
+    <a class="button" href="/admin/settings">返回网关设置</a>
+    <button class="primary" data-confirm="保存设置并重载网关？活动远程桌面会话将断开。">保存并重载网关</button>
+  </div>
+</form>
+{{end}}
+
+{{define "deployment-applying"}}
+<section class="panel">
+  <p>网关正在应用部署设置。重新打开管理页可查看生效值。</p>
+  <p>更换域名或证书期间，可通过 SSH 转发访问服务器回环上的管理端口。</p>
+  <div class="actions">
+    <a class="button primary" href="{{.Reopen}}">打开管理页</a>
+    {{if ne .Reopen "/admin/deployment"}}<a class="button" href="/admin/deployment">返回原地址</a>{{end}}
+  </div>
+</section>
+{{end}}
+
+{{define "users"}}
+<section class="panel">
+  <h2>新增网关用户</h2>
+  <form method="post" action="/admin/users" class="fields">
+    <label>用户名<input name="username" required maxlength="32" pattern="[A-Za-z][A-Za-z0-9._\-]{0,31}" autocomplete="off"></label>
+    <label>密码<input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="32"></label>
+    <label>确认密码<input name="confirmation" type="password" autocomplete="new-password" required minlength="8" maxlength="32"></label>
+    <button name="action" value="add" class="primary">新增用户</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>网关用户</h2>
+  <p>管理员可登录此界面。登记目标模式下，远程桌面仍按原有用户和组授权。</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>用户名</th><th>权限</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>
+    {{range .Users}}<tr>
+      <td>{{.username}}</td><td>{{if .admin}}管理员{{else}}普通用户{{end}}</td>
+      <td>{{if .enabled}}已启用{{else}}已停用{{end}}{{if .locked_until}}<br>锁定至 {{.locked_until}}{{end}}</td>
+      <td>
+        <form method="post" action="/admin/users" class="actions">
+          <input type="hidden" name="username" value="{{.username}}">
+          {{if .admin}}<button name="action" value="unadmin" data-confirm="撤销此用户的管理员权限？">撤销管理员</button>
+          {{else}}<button name="action" value="admin" data-confirm="允许此用户管理网关？">设为管理员</button>{{end}}
+          {{if .enabled}}<button name="action" value="disable" data-confirm="停用此网关用户？">停用</button>
+          {{else}}<button name="action" value="enable">启用</button>{{end}}
+          {{if .locked_until}}<button name="action" value="unlock">解锁</button>{{end}}
+          <button name="action" value="remove" class="danger" data-confirm="删除此网关用户、组成员资格及直接授权？">删除</button>
+        </form>
+        <details>
+          <summary>修改密码</summary>
+          <form method="post" action="/admin/users" class="fields">
+            <input type="hidden" name="username" value="{{.username}}">
+            <label>新密码<input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="32"></label>
+            <label>确认密码<input name="confirmation" type="password" autocomplete="new-password" required minlength="8" maxlength="32"></label>
+            <button name="action" value="passwd">保存密码</button>
+          </form>
+        </details>
+      </td>
+    </tr>{{end}}
+    </tbody>
+  </table></div>
+</section>
+{{end}}
+
+{{define "targets"}}
+<section class="panel">
+  <h2>登记目标</h2>
+  {{if eq .Settings.TargetMode "direct"}}<p class="notice">当前使用直连模式。登记目标的用户和组授权在切换至登记模式后生效。</p>{{end}}
+  <details>
+    <summary>新增目标</summary>
+    <form method="post" action="/admin/targets" class="fields">
+      <label>目标 ID<input name="id" required maxlength="32" placeholder="pc01"></label>
+      <label>客户端别名<input name="name" required maxlength="253" placeholder="pc01.example.net"></label>
+      <label>目标地址与端口<input name="address" required maxlength="260" placeholder="192.168.1.20:3389"></label>
+      <label>客户端端口<input name="port" type="number" required min="1" max="65535" value="3389"></label>
+      <label>允许的目标 CIDR<input name="networks" placeholder="使用 DNS 地址时必填" maxlength="1500"></label>
+      <button name="action" value="add_target" class="primary">新增目标</button>
+    </form>
+  </details>
+  {{if .Targets}}<div class="table-scroll"><table>
+    <thead><tr><th>ID</th><th>客户端别名</th><th>目标地址</th><th>操作</th></tr></thead>
+    <tbody>{{range .Targets}}<tr>
+      <td>{{.id}}</td><td>{{.name}}:{{.port}}</td><td>{{.address}}</td>
+      <td><form method="post" action="/admin/targets" class="actions">
+        <input type="hidden" name="id" value="{{.id}}">
+        <a class="button" href="/admin/rdp/{{.id}}">导出 RDP</a>
+        <button name="action" value="remove_target" class="danger" data-confirm="删除此目标及其授权？">删除</button>
+      </form>
+      <details><summary>编辑目标</summary>
+        <form method="post" action="/admin/targets" class="fields">
+          <input type="hidden" name="id" value="{{.id}}">
+          <label>客户端别名<input name="name" value="{{.name}}" required maxlength="253"></label>
+          <label>目标地址与端口<input name="address" value="{{.address}}" required maxlength="260"></label>
+          <label>客户端端口<input name="port" type="number" required min="1" max="65535" value="{{.port}}"></label>
+          <label>允许的目标 CIDR<input name="networks" value="{{.networks}}" maxlength="1500"></label>
+          <button name="action" value="edit_target">保存目标</button>
+        </form>
+      </details></td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<p>暂无登记目标。</p>{{end}}
+</section>
+<section class="panel">
+  <h2>用户组</h2>
+  <form method="post" action="/admin/targets" class="fields">
+    <label>用户组名称<input name="id" required maxlength="32"></label>
+    <button name="action" value="add_group" class="primary">新增组</button>
+  </form>
+  {{if .Groups}}
+  <form method="post" action="/admin/targets" class="fields">
+    <label>用户组<select name="id" required>{{template "group-options" .Groups}}</select></label>
+    <label>网关用户<select name="username" required>{{range .Users}}<option value="{{.username}}">{{.username}}</option>{{end}}</select></label>
+    <button name="action" value="add_member">添加成员</button>
+    <button name="action" value="remove_group" class="danger" formnovalidate data-confirm="删除此组及其授权？">删除组</button>
+  </form>
+  <div class="table-scroll"><table>
+    <thead><tr><th>用户组</th><th>成员</th><th>操作</th></tr></thead>
+    <tbody>{{range .Groups}}<tr><td>{{.id}}</td><td>{{if .username}}{{.username}}{{else}}—{{end}}</td>
+      <td>{{if .username}}<form method="post" action="/admin/targets">
+        <input type="hidden" name="id" value="{{.id}}"><input type="hidden" name="username" value="{{.username}}">
+        <button name="action" value="remove_member">移除成员</button>
+      </form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{end}}
+</section>
+<section class="panel">
+  <h2>目标授权</h2>
+  {{if .Targets}}
+  <form method="post" action="/admin/targets" class="fields">
+    <label>目标<select name="id" required>{{range .Targets}}<option value="{{.id}}">{{.id}} · {{.name}}</option>{{end}}</select></label>
+    <label>授权给<select name="principal" required>
+      <optgroup label="网关用户">{{range .Users}}<option value="user:{{.username}}">{{.username}}</option>{{end}}</optgroup>
+      {{if .Groups}}<optgroup label="用户组">
+      {{$previous := ""}}{{range .Groups}}{{if ne $previous .id}}<option value="group:{{.id}}">{{.id}}</option>{{$previous = .id}}{{end}}{{end}}
+      </optgroup>{{end}}
+    </select></label>
+    <button name="action" value="grant" class="primary">添加授权</button>
+  </form>
+  {{else}}<p>先登记需要授权的目标。</p>{{end}}
+  {{if .Grants}}<div class="table-scroll"><table>
+    <thead><tr><th>类型</th><th>用户或组</th><th>目标</th><th>操作</th></tr></thead>
+    <tbody>{{range .Grants}}<tr><td>{{if eq .kind "user"}}用户{{else}}用户组{{end}}</td>
+      <td>{{.name}}</td><td>{{.target}}</td><td><form method="post" action="/admin/targets">
+        <input type="hidden" name="id" value="{{.target}}">
+        <input type="hidden" name="principal" value="{{.kind}}:{{.name}}">
+        <button name="action" value="revoke">撤销授权</button>
+      </form></td>
+    </tr>{{end}}</tbody>
+  </table></div>{{end}}
+</section>
+{{end}}
+
+{{define "group-options"}}
+{{$previous := ""}}{{range .}}{{if ne $previous .id}}<option value="{{.id}}">{{.id}}</option>{{$previous = .id}}{{end}}{{end}}
+{{end}}
+
+{{define "logs"}}
+<section class="panel">
+  <div class="toolbar">
+    <span>共 {{.Total}} 条记录</span>
+    <div class="actions">
+      <a class="button" href="/admin/logs">最新记录</a>
+      {{if .Offset}}<a class="button" href="/admin/logs?offset={{.Previous}}">上一页</a>{{end}}
+      {{if .Next}}<a class="button" href="/admin/logs?offset={{.Next}}">下一页</a>{{end}}
+    </div>
+  </div>
+  {{if .Events}}<div class="table-scroll"><table>
+    <thead><tr><th>时间（UTC）</th><th>事件</th><th>来源</th><th>用户</th><th>目标</th><th>结果</th><th>持续时间</th></tr></thead>
+    <tbody>{{range .Events}}<tr {{if failed .}}class="error-row"{{end}}>
+      <td>{{.OccurredAt}}</td><td>{{.Event}}</td><td>{{.SourceIP}}</td><td>{{.Username}}</td>
+      <td>{{.Resource}}</td><td>{{.Result}}</td><td>{{if .DurationMS}}{{.DurationMS}} ms{{else}}—{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<p>此页暂无记录。</p>{{end}}
+</section>
+{{end}}

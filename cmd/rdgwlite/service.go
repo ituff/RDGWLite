@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -19,13 +20,14 @@ import (
 )
 
 type serviceStatus struct {
-	Live        bool              `json:"live"`
-	Ready       bool              `json:"ready"`
-	Draining    bool              `json:"draining"`
-	Active      int               `json:"active"`
-	TargetMode  string            `json:"target_mode"`
-	UDPPort     uint16            `json:"udp_port"`
-	Certificate certificateHealth `json:"certificate"`
+	Live          bool              `json:"live"`
+	Ready         bool              `json:"ready"`
+	SetupRequired bool              `json:"setup_required,omitempty"`
+	Draining      bool              `json:"draining"`
+	Active        int               `json:"active"`
+	TargetMode    string            `json:"target_mode"`
+	UDPPort       uint16            `json:"udp_port"`
+	Certificate   certificateHealth `json:"certificate"`
 }
 
 type controlChange struct {
@@ -34,10 +36,69 @@ type controlChange struct {
 	Drain bool   `json:"drain,omitempty"`
 }
 
-func service(ctx context.Context, s settings, database *store, log *slog.Logger) error {
+func service(ctx context.Context, base settings, database *store, log *slog.Logger) error {
+	active, err := activeDeployment(ctx, database)
+	if err != nil {
+		return err
+	}
+	if base.adminListen != "" && base.localCertificate == nil {
+		base.localCertificate, err = localSetupCertificate(base.state)
+		if err != nil {
+			return err
+		}
+	}
+	if base.adminListen != "" {
+		log.Info("local_management_certificate", "certificate_sha256",
+			fmt.Sprintf("%X", sha256.Sum256(base.localCertificate.Certificate[0])))
+	}
+	var pending *restartForDeployment
+	reverted := false
+	for {
+		requested := active
+		if pending != nil {
+			requested = &pending.config
+		}
+		s, err := requested.apply(base)
+		if err == nil {
+			err = serveGatewayOnce(ctx, s, database, log, reverted, func() error {
+				if pending == nil {
+					return nil
+				}
+				if err := saveDeployment(ctx, database, pending.config); err != nil {
+					return err
+				}
+				pruneWebTLS(base.state, active.assetDirs(), pending.config.assetDirs())
+				active, pending, reverted = requested, nil, false
+				log.Info("web_deployment_applied", "domain", s.host, "tls", s.mode,
+					"channel_binding_required", s.requireCBT, "udp_port", s.udpPort)
+				return nil
+			})
+		}
+		var change *restartForDeployment
+		if errors.As(err, &change) {
+			pending, reverted = change, false
+			continue
+		}
+		if pending == nil {
+			return err
+		}
+		log.Warn("web_deployment_reverted", "error", err)
+		pruneWebTLS(base.state, []string{pending.staged}, active.assetDirs())
+		pending, reverted = nil, true
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
+}
+
+func serveGatewayOnce(ctx context.Context, s settings, database *store, log *slog.Logger, reverted bool, commit func() error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	g := newGateway(s, database, log)
+	g.deploymentReverted = reverted
+	if err := g.loadWebSettings(ctx); err != nil {
+		return fmt.Errorf("load saved gateway settings: %w", err)
+	}
 	certs, tlsConfig, acmeHandler, warm, err := configureCertificates(ctx, s, log)
 	if err != nil {
 		return err
@@ -73,6 +134,17 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		}
 		defer httpListener.Close()
 	}
+	var webListener net.Listener
+	if s.adminListen != "" {
+		webListener, err = net.Listen("tcp", s.adminListen)
+		if err != nil {
+			return fmt.Errorf("open web management listener: %w", err)
+		}
+		defer webListener.Close()
+	}
+	if err := commit(); err != nil {
+		return err
+	}
 
 	// mstsc can take about 21 seconds after TLS to send its first RDG request.
 	gwServer := &http.Server{Handler: g, TLSConfig: tlsConfig, ConnContext: tlsPeer,
@@ -84,7 +156,7 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		ReadTimeout: 3 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: time.Second,
 		MaxHeaderBytes: 4096}
 	servers := []*http.Server{gwServer, admin}
-	errs := make(chan error, 4)
+	errs := make(chan error, 5)
 	if udpConn != nil {
 		udpDone := make(chan struct{})
 		go func() {
@@ -104,6 +176,22 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		servers = append(servers, challenges)
 		go func() { errs <- challenges.Serve(boundedListener{httpListener, make(chan struct{}, 32)}) }()
 	}
+	var web *http.Server
+	if webListener != nil {
+		webTLS := tlsConfig.Clone()
+		if s.localCertificate != nil {
+			webTLS.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				if hello.ServerName == "" || setupLocalHost(hello.ServerName) {
+					return s.localCertificate, nil
+				}
+				return tlsConfig.GetCertificate(hello)
+			}
+		}
+		web = managementServer(newAdminWeb(g, certs), webTLS, log)
+		servers = append(servers, web)
+		go func() { errs <- web.ServeTLS(boundedListener{webListener, make(chan struct{}, 32)}, "", "") }()
+		log.Info("web_management_listening", "address", s.adminListen)
+	}
 	go func() { errs <- gwServer.ServeTLS(boundedListener{l, make(chan struct{}, s.maxClients)}, "", "") }()
 	if warm != nil {
 		if done := warm(); done != nil {
@@ -118,6 +206,13 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 	select {
 	case <-ctx.Done():
 	case err = <-errs:
+	case change := <-g.deploymentRestart:
+		err = change
+		if web != nil {
+			shutdown, done := context.WithTimeout(ctx, 2*time.Second)
+			_ = web.Shutdown(shutdown)
+			done()
+		}
 	}
 	for _, active := range g.setDrain(true) {
 		active.stop("shutdown")
@@ -129,6 +224,15 @@ func service(ctx context.Context, s settings, database *store, log *slog.Logger)
 		return nil
 	}
 	return err
+}
+
+func managementServer(handler http.Handler, config *tls.Config, log *slog.Logger) *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	return &http.Server{Handler: handler, TLSConfig: config, Protocols: protocols,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second,
+		WriteTimeout: 15 * time.Second, IdleTimeout: 20 * time.Second,
+		MaxHeaderBytes: 8192, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
 }
 
 func openControl(path string) (net.Listener, error) {
@@ -183,24 +287,10 @@ func (g *gateway) selectSessions(id, user string) []*session {
 func (g *gateway) controlHandler(c *certificates) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		draining, total := g.draining, len(g.sessions)
-		g.mu.Unlock()
-		cert := c.status()
-		ready := cert.Ready && !draining && g.store.db.PingContext(r.Context()) == nil
-		jsonReply(w, serviceStatus{Live: true, Ready: ready, Draining: draining, Active: total,
-			TargetMode: g.settings.targetMode(), UDPPort: g.settings.udpPort, Certificate: cert})
+		jsonReply(w, g.status(r.Context(), c))
 	})
 	mux.HandleFunc("GET /sessions", func(w http.ResponseWriter, _ *http.Request) {
-		active := g.selectSessions("", "")
-		result := make([]sessionView, 0, len(active))
-		for _, s := range active {
-			s.mu.Lock()
-			result = append(result, sessionView{s.id, s.user, s.source, s.kind, s.resource, s.created.UTC()})
-			s.mu.Unlock()
-		}
-		slices.SortFunc(result, func(a, b sessionView) int { return a.Created.Compare(b.Created) })
-		jsonReply(w, result)
+		jsonReply(w, g.sessionViews())
 	})
 	mux.HandleFunc("POST /terminate", func(w http.ResponseWriter, r *http.Request) {
 		var change controlChange
@@ -225,6 +315,28 @@ func (g *gateway) controlHandler(c *certificates) http.Handler {
 		}
 	})
 	return mux
+}
+
+func (g *gateway) status(ctx context.Context, c *certificates) serviceStatus {
+	g.mu.Lock()
+	draining, total := g.draining, len(g.sessions)
+	g.mu.Unlock()
+	cert := c.status()
+	ready := cert.Ready && !draining && g.store.db.PingContext(ctx) == nil
+	return serviceStatus{Live: true, Ready: ready, Draining: draining, Active: total,
+		TargetMode: g.runtimeSettings().targetMode(), UDPPort: g.settings.udpPort, Certificate: cert}
+}
+
+func (g *gateway) sessionViews() []sessionView {
+	active := g.selectSessions("", "")
+	result := make([]sessionView, 0, len(active))
+	for _, s := range active {
+		s.mu.Lock()
+		result = append(result, sessionView{s.id, s.user, s.source, s.kind, s.resource, s.created.UTC()})
+		s.mu.Unlock()
+	}
+	slices.SortFunc(result, func(a, b sessionView) int { return a.Created.Compare(b.Created) })
+	return result
 }
 
 func jsonReply(w http.ResponseWriter, value any) {

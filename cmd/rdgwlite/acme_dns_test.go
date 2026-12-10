@@ -35,6 +35,32 @@ func TestDNS01SettingsDoNotRequireHTTPPort(t *testing.T) {
 	}
 }
 
+type dnsFallbackTransport struct{ hosts []string }
+
+func (f *dnsFallbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.hosts = append(f.hosts, req.URL.Host)
+	if req.URL.Host == "cloudflare-dns.com" {
+		return nil, errors.New("fixture primary resolver unavailable")
+	}
+	if req.URL.Host != "doh.pub" || req.URL.Query().Get("name") != "_acme-challenge.rdgw.example.net" ||
+		req.URL.Query().Get("type") != "TXT" || req.Header.Get("Accept") != "application/dns-json" ||
+		req.Header.Get("Authorization") != "" {
+		return nil, errors.New("unexpected fallback request")
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+		`{"Status":0,"Answer":[{"name":"_acme-challenge.rdgw.example.net.","type":16,"data":"\"fixture-value\""}]}`,
+	))}, nil
+}
+
+func TestPublicTXTResolverFallback(t *testing.T) {
+	transport := &dnsFallbackTransport{}
+	dns := cloudflareDNS{token: "fixture-token", http: &http.Client{Transport: transport}}
+	found, err := dns.lookupTXT(t.Context(), "_acme-challenge.rdgw.example.net", "fixture-value")
+	if err != nil || !found || strings.Join(transport.hosts, ",") != "cloudflare-dns.com,doh.pub" {
+		t.Fatalf("DNS fallback failed: found=%t error=%v hosts=%v", found, err, transport.hosts)
+	}
+}
+
 type pebbleDNSTransport struct {
 	pebble     *pebbleTransport
 	management string
