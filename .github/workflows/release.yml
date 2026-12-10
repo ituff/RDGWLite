@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create, for example v0.1.0-rc.5'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,15 +19,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.value }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Create the requested release tag
+        id: tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="$REQUESTED_TAG"
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+              printf 'Unexpected release tag: %s\n' "$tag" >&2
+              exit 1
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              printf 'Release tag already exists: %s\n' "$tag" >&2
+              exit 1
+            fi
+            git tag -a "$tag" -m "RDGWLite $tag"
+            git push origin "refs/tags/$tag"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          printf 'value=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: [prepare]
     runs-on: ubuntu-latest
     outputs:
+      tag: ${{ needs.prepare.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
       image: ${{ steps.release.outputs.image }}
       prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.prepare.outputs.tag }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -29,10 +70,12 @@ jobs:
           cache-dependency-path: go.sum
       - name: Validate the release tag
         id: release
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
-            printf 'Unexpected release tag: %s\n' "$GITHUB_REF_NAME" >&2
+            printf 'Unexpected release tag: %s\n' "$TAG" >&2
             exit 1
           fi
           prerelease=false
@@ -41,7 +84,8 @@ jobs:
           fi
           {
             printf 'version=%s\n' "$version"
-            printf 'image=ghcr.io/%s:%s\n' "${GITHUB_REPOSITORY,,}" "$GITHUB_REF_NAME"
+            printf 'image=ghcr.io/%s:%s\n' "${GITHUB_REPOSITORY,,}" "$TAG"
+            printf 'tag=%s\n' "$TAG"
             printf 'prerelease=%s\n' "$prerelease"
           } >> "$GITHUB_OUTPUT"
       - name: Test RDGWLite
@@ -50,11 +94,12 @@ jobs:
           go vet -mod=readonly ./...
 
   openwrt:
-    needs: verify
+    needs: [prepare, verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.prepare.outputs.tag }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -75,7 +120,7 @@ jobs:
           compression-level: 0
 
   docker:
-    needs: verify
+    needs: [prepare, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -85,6 +130,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.prepare.outputs.tag }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -109,11 +155,12 @@ jobs:
         env:
           IMAGE: ${{ needs.verify.outputs.image }}
           VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
         shell: bash
         run: |
           mkdir -p dist
           for arch in amd64 arm64; do
-            archive="dist/rdgwlite-${GITHUB_REF_NAME}-linux-${arch}.tar"
+            archive="dist/rdgwlite-${TAG}-linux-${arch}.tar"
             docker buildx build --platform "linux/$arch" --build-arg "VERSION=$VERSION" \
               --tag "$IMAGE" --output "type=docker,dest=$archive" .
             gzip -n "$archive"
@@ -126,7 +173,7 @@ jobs:
           compression-level: 0
 
   release:
-    needs: [verify, openwrt, docker]
+    needs: [prepare, verify, openwrt, docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -145,6 +192,7 @@ jobs:
           IMAGE: ${{ needs.verify.outputs.image }}
           DIGEST: ${{ needs.docker.outputs.digest }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
           (cd dist && sha256sum -- *.ipk *.tar.gz > SHA256SUMS)
@@ -161,6 +209,7 @@ jobs:
           if [[ "$PRERELEASE" == true ]]; then
             flags+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" dist/*.ipk dist/*.tar.gz dist/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "RDGWLite $GITHUB_REF_NAME" \
+          gh release create "$TAG" dist/*.ipk dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "RDGWLite $TAG" \
             --notes-file "$notes" "${flags[@]}"
+
