@@ -12,7 +12,7 @@ cd RDGWLite
 cp .env.example .env
 ```
 
-在 `.env` 中设置 `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.6`。默认情况下 HTTPS、首次设置和管理端口仅绑定宿主机回环地址。若准备从 LAN 或 VPN 打开向导，在启动前将 `RDGWLITE_BIND_IP` 改为相应接口地址；管理端口仍建议只绑定回环地址并通过 SSH 转发访问。
+在 `.env` 中设置 `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.7`。默认情况下 HTTPS、首次设置和管理端口仅绑定宿主机回环地址。若准备从 LAN 或 VPN 打开向导，在启动前将 `RDGWLITE_BIND_IP` 改为相应接口地址；管理端口仍建议只绑定回环地址并通过 SSH 转发访问。
 
 启动预构建镜像：
 
@@ -71,13 +71,13 @@ docker compose exec gateway rdgwlite access grant --user alice --target pc01
 docker compose exec -T gateway rdgwlite rdp export pc01 > pc01.rdp
 ```
 
-若从 GHCR 使用发布镜像，确保 `.env` 中设置 `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.6`，然后改用：
+若从 GHCR 使用发布镜像，确保 `.env` 中设置 `RDGWLITE_IMAGE=ghcr.io/ituff/rdgwlite:v0.1.7`，然后改用：
 
 ```sh
 docker compose up -d --no-build --pull always
 ```
 
-离线安装时，从 [GitHub Releases](https://github.com/ituff/RDGWLite/releases) 下载匹配架构的 Docker 归档及 `SHA256SUMS`，校验并执行 `docker load -i rdgwlite-v0.1.6-linux-amd64.tar.gz`。将 `RDGWLITE_IMAGE` 指向该归档中的标签，再使用 `--no-build --pull never` 启动。
+离线安装时，从 [GitHub Releases](https://github.com/ituff/RDGWLite/releases) 下载匹配架构的 Docker 归档及 `SHA256SUMS`，校验并执行 `docker load -i rdgwlite-v0.1.7-linux-amd64.tar.gz`。将 `RDGWLITE_IMAGE` 指向该归档中的标签，再使用 `--no-build --pull never` 启动。
 
 ## 网络和可选功能
 

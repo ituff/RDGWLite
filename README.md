@@ -39,7 +39,7 @@ rdgwlite-openwrt rdp export pc01 > pc01.rdp
 从 [GitHub Releases](https://github.com/ituff/RDGWLite/releases) 下载 OpenWrt `.ipk` 或 Docker 离线归档，也可从 GHCR 拉取多架构镜像：
 
 ```sh
-docker pull ghcr.io/ituff/rdgwlite:v0.1.6
+docker pull ghcr.io/ituff/rdgwlite:v0.1.7
 ```
 
 OpenWrt 安装包和 Docker 归档的 SHA-256 校验值在 Release 的 `SHA256SUMS` 中。镜像支持 `linux/amd64` 与 `linux/arm64`。
