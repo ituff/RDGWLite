@@ -1,6 +1,7 @@
 'use strict';
 'require dom';
 'require form';
+'require rdgwlite.iplocation as iplocation';
 'require poll';
 'require rpc';
 'require ui';
@@ -382,10 +383,12 @@ return view.extend({
 					var abnormal = entry.event === 'account_locked' ||
 						(entry.event === 'authentication' && /denied/i.test(entry.result || '')) ||
 						/denied|failed|error|locked/i.test(entry.result || '');
+					var location = E('span');
+					iplocation.show(location, entry.source_ip);
 					var row = E('tr', { 'class': 'tr', 'style': abnormal ? 'color:#b00020;font-weight:600' : '' }, [
 						E('td', { 'class': 'td' }, new Date(entry.occurred_at).toLocaleString()),
 						E('td', { 'class': 'td' }, entry.event || '—'),
-						E('td', { 'class': 'td' }, entry.source_ip || '—'),
+						E('td', { 'class': 'td' }, [entry.source_ip || '—', ' ', location]),
 						E('td', { 'class': 'td' }, entry.resource || '—'),
 						E('td', { 'class': 'td' }, entry.username || '—'),
 						E('td', { 'class': 'td' }, entry.result || '—'),
@@ -564,6 +567,7 @@ return view.extend({
 			]);
 			var logsPanel = addTab(_('访问日志'), [
 				E('p', {}, _('日志持久保存在网关数据库中。认证失败、账号锁定和目标连接异常以红色显示。')),
+				E('p', {}, _('公网 IP 来源地由浏览器通过 ipwho.is 查询，IP 地址会发送至该服务；结果仅供参考。')),
 				eventRows
 			]);
 			var checkButton = button(_('检查更新'), function(ev) {
