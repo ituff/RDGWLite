@@ -25,7 +25,7 @@ import (
 	"golang.org/x/term"
 )
 
-var release = "0.1.6"
+var release = "0.1.7"
 
 const usage = `rdgwlite serve | version | keygen PATH | health [--live] | doctor [--probe]
 rdgwlite user add|passwd|enable|disable|unlock|remove NAME | user list

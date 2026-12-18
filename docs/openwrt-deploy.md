@@ -13,8 +13,8 @@ opkg print-architecture
 从 [GitHub Releases](https://github.com/ituff/RDGWLite/releases) 下载对应架构的 `luci-app-rdgwlite_*.ipk` 和 `SHA256SUMS`。发布包提供 `x86_64`、`aarch64_generic`、`aarch64_cortex-a53`、`aarch64_cortex-a72`、`aarch64_cortex-a76`。核对下载文件的哈希值后安装：
 
 ```sh
-grep 'luci-app-rdgwlite_<版本>-5_<架构>.ipk' SHA256SUMS | sha256sum -c -
-opkg install /tmp/luci-app-rdgwlite_<版本>-5_<架构>.ipk
+grep 'luci-app-rdgwlite_<版本>_<架构>.ipk' SHA256SUMS | sha256sum -c -
+opkg install /tmp/luci-app-rdgwlite_<版本>_<架构>.ipk
 ```
 
 安装会重启 `rpcd` 以注册 LuCI 页面，浏览器会话可能短暂中断。重新登录 LuCI，打开 **服务 → RDGWLite**。
@@ -49,7 +49,7 @@ rdgwlite-openwrt rdp export pc01 > pc01.rdp
 
 LuCI 的 **运行状态** 页面可查看和断开活动会话；**访问日志**记录认证、授权、目标连接和会话关闭事件。浏览器会将日志中的公网来源 IP 发送至 ipwho.is，以异步查询大致来源地；内网和常见保留地址不发送，查询结果仅供参考。
 
-`0.1.6` 及更早版本的内置更新检查无法识别当前发布的 `-5` 修订版安装包，请从 [GitHub Release](https://github.com/ituff/RDGWLite/releases) 下载对应架构的 `.ipk` 并手动安装。
+`0.1.6` 及更早版本的内置更新检查无法识别新的安装包文件名，请从 [GitHub Release](https://github.com/ituff/RDGWLite/releases) 下载对应架构的 `.ipk` 并手动安装一次。历史版本的文件名可能带有 `-5` 等修订后缀，请以 Release 附件中的实际名称为准。
 
 升级前确认设备架构和当前配置。备份 `/etc/config/rdgwlite` 与 `/etc/rdgwlite` 中的数据、凭据密钥和证书；私钥及 Cloudflare Token 应按秘密材料保护。防火墙、路由及端口转发由设备管理员配置。
 

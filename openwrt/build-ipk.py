@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 
 PACKAGE = "luci-app-rdgwlite"
-DEFAULT_VERSION = "0.1.6"
+DEFAULT_VERSION = "0.1.7"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 EXECUTABLES = {
@@ -106,7 +106,6 @@ def main():
     parser.add_argument("--go", default="go", help="Go 1.26 or newer executable")
     parser.add_argument("--architecture", default="x86_64", help="target opkg architecture")
     parser.add_argument("--version", default=DEFAULT_VERSION, help="gateway version without the leading v")
-    parser.add_argument("--revision", type=int, default=1, help="opkg package revision")
     parser.add_argument("--output", type=Path, default=REPO / "bin")
     args = parser.parse_args()
     if args.architecture == "x86_64":
@@ -117,11 +116,8 @@ def main():
         parser.error("supported architectures are x86_64 and aarch64_*")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", args.version):
         parser.error("version must be MAJOR.MINOR.PATCH with an optional prerelease suffix")
-    if args.revision < 1 or args.revision > 999:
-        parser.error("revision must be between 1 and 999")
-
     args.output.mkdir(parents=True, exist_ok=True)
-    version = f"{args.version}-{args.revision}"
+    version = args.version
     destination = args.output / f"{PACKAGE}_{version}_{args.architecture}.ipk"
     with TemporaryDirectory(prefix=".rdgwlite-ipk-", dir=args.output.resolve()) as temp:
         temp_dir = Path(temp)

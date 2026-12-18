@@ -75,25 +75,43 @@ func inspectOpenWrtUpdate(ctx context.Context) (openWrtUpdateInfo, error) {
 	if err := json.Unmarshal(payload, &releases); err != nil {
 		return openWrtUpdateInfo{}, errors.New("GitHub returned an invalid release list")
 	}
-	current := normalizedUpdateVersion(release)
+	return selectOpenWrtUpdate(releases, architecture, normalizedUpdateVersion(release))
+}
+
+func selectOpenWrtUpdate(releases []githubRelease, architecture, current string) (openWrtUpdateInfo, error) {
+	var selected openWrtUpdateInfo
 	for _, candidate := range releases {
 		version := normalizedUpdateVersion(candidate.TagName)
 		if candidate.Draft || version == "" {
 			continue
 		}
-		name := "luci-app-rdgwlite_" + version + "-1_" + architecture + ".ipk"
+		prefix := "luci-app-rdgwlite_" + version
+		suffix := "_" + architecture + ".ipk"
 		var packageAsset githubAsset
+		var packageRevision uint64
 		for _, asset := range candidate.Assets {
-			if asset.Name == name && validGitHubAssetURL(asset.BrowserDownloadURL) {
+			if !validGitHubAssetURL(asset.BrowserDownloadURL) {
+				continue
+			}
+			if asset.Name == prefix+suffix {
 				packageAsset = asset
 				break
 			}
+			legacyPrefix := prefix + "-"
+			if !strings.HasPrefix(asset.Name, legacyPrefix) || !strings.HasSuffix(asset.Name, suffix) {
+				continue
+			}
+			revisionText := strings.TrimSuffix(strings.TrimPrefix(asset.Name, legacyPrefix), suffix)
+			revision, err := strconv.ParseUint(revisionText, 10, 64)
+			if err == nil && revision > packageRevision && revision <= 999 {
+				packageAsset, packageRevision = asset, revision
+			}
 		}
-		if packageAsset.Name == "" {
+		if packageAsset.Name == "" || (selected.Version != "" && compareUpdateVersions(version, selected.Version) <= 0) {
 			continue
 		}
 		comparison := compareUpdateVersions(version, current)
-		return openWrtUpdateInfo{
+		selected = openWrtUpdateInfo{
 			CurrentVersion: current,
 			Version:        version,
 			Architecture:   architecture,
@@ -103,7 +121,10 @@ func inspectOpenWrtUpdate(ctx context.Context) (openWrtUpdateInfo, error) {
 			PackageSize:    packageAsset.Size,
 			PublishedAt:    candidate.PublishedAt,
 			ReleaseNotes:   truncateRunes(strings.TrimSpace(candidate.Body), 2000),
-		}, nil
+		}
+	}
+	if selected.Version != "" {
+		return selected, nil
 	}
 	return openWrtUpdateInfo{}, fmt.Errorf("no GitHub release package is available for OpenWrt architecture %s", architecture)
 }

@@ -106,7 +106,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           for arch in x86_64 aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76; do
-            python3 openwrt/build-ipk.py --version "$VERSION" --revision 5 --architecture "$arch" --output dist
+            python3 openwrt/build-ipk.py --version "$VERSION" --architecture "$arch" --output dist
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -194,8 +194,9 @@ jobs:
           notes="$RUNNER_TEMP/rdgwlite-release.md"
           printf '## Highlights\n\n' > "$notes"
           printf '%s\n' \
-            '- Show approximate IP locations asynchronously in LuCI and web console access logs.' \
-            '- Use numeric MAJOR.MINOR.PATCH versions for releases.' \
+            '- Fix OpenWrt update checks to select the newest compatible release.' \
+            '- Remove the package revision suffix from newly built OpenWrt packages.' \
+            '- Include asynchronous IP location lookup in access logs.' \
             >> "$notes"
           printf '\n## Container image\n\nImage: \x60%s\x60\n\nDigest: \x60%s\x60\n\n' "$IMAGE" "$DIGEST" >> "$notes"
           printf 'Install the matching \x60.ipk\x60 for opkg, or load the matching Docker archive with \x60docker load -i\x60. Verify package checksums with \x60SHA256SUMS\x60.\n' >> "$notes"
