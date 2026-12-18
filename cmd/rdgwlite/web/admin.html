@@ -6,7 +6,7 @@
   <title>{{.Title}} · RDGWLite</title>
   <link rel="stylesheet" href="/admin/style.css">
   <script src="/admin/actions.js" defer></script>
-  {{if eq .Page "logs"}}<script src="/admin/iplocation.js" defer></script>{{end}}
+  {{if or (eq .Page "logs") (eq .Page "status")}}<script src="/admin/iplocation.js" defer></script>{{end}}
   {{if eq .Page "deployment"}}<script src="/admin/setup.js" defer></script>{{end}}
 </head>
 <body>
@@ -93,10 +93,11 @@
 <section class="panel">
   <h2>当前会话</h2>
   {{if .Sessions}}
+  <p class="help">公网 IP 来源地由浏览器通过 ipwho.is 查询，IP 地址会发送至该服务；结果仅供参考。</p>
   <div class="table-scroll"><table>
     <thead><tr><th>网关用户</th><th>来源</th><th>目标</th><th>传输</th><th>开始时间（UTC）</th><th>操作</th></tr></thead>
     <tbody>{{range .Sessions}}<tr>
-      <td>{{.User}}</td><td>{{.Source}}</td><td>{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
+      <td>{{.User}}</td><td>{{.Source}}{{if .Source}} <span data-source-ip="{{.Source}}"></span>{{end}}</td><td>{{if .Target}}{{.Target}}{{else}}—{{end}}</td>
       <td>{{.Transport}}</td><td>{{date .Created}}</td>
       <td><form method="post" action="/admin/status">
         <input type="hidden" name="id" value="{{.ID}}">

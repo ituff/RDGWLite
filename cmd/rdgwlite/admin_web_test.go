@@ -71,6 +71,15 @@ func TestAdminWeb(t *testing.T) {
 	for _, path := range []string{"status", "settings", "users", "targets", "logs"} {
 		get("/admin/"+path, cookie, http.StatusOK)
 	}
+	for _, path := range []string{"status", "logs"} {
+		page := get("/admin/"+path, cookie, http.StatusOK)
+		if !strings.Contains(page.Body.String(), `/admin/iplocation.js`) || !strings.Contains(page.Header().Get("Content-Security-Policy"), "connect-src 'self' https://ipwho.is") {
+			t.Fatalf("%s does not enable IP location lookup", path)
+		}
+	}
+	if strings.Contains(get("/admin/settings", cookie, http.StatusOK).Header().Get("Content-Security-Policy"), "ipwho.is") {
+		t.Fatal("unrelated admin page permits external IP lookups")
+	}
 	about := get("/admin/about", cookie, http.StatusOK)
 	for _, item := range []string{release, "https://github.com/ituff/RDGWLite", "GNU GPL v3.0", "ONE生产力", "/admin/wechat-one.png"} {
 		if !strings.Contains(html.UnescapeString(about.Body.String()), item) {

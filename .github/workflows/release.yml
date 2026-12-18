@@ -88,6 +88,8 @@ jobs:
         run: |
           go test -mod=readonly ./...
           go vet -mod=readonly ./...
+          node openwrt/test_iplocation.js
+          python3 -m unittest discover -s openwrt -p 'test_*.py'
 
   openwrt:
     needs: [prepare, verify]
@@ -194,9 +196,8 @@ jobs:
           notes="$RUNNER_TEMP/rdgwlite-release.md"
           printf '## Highlights\n\n' > "$notes"
           printf '%s\n' \
-            '- Fix OpenWrt update checks to select the newest compatible release.' \
-            '- Remove the package revision suffix from newly built OpenWrt packages.' \
-            '- Include asynchronous IP location lookup in access logs.' \
+            '- Fix IP location lookup on LuCI and prevent stale scripts after package upgrades.' \
+            '- Show IP locations in active sessions and access logs.' \
             >> "$notes"
           printf '\n## Container image\n\nImage: \x60%s\x60\n\nDigest: \x60%s\x60\n\n' "$IMAGE" "$DIGEST" >> "$notes"
           printf 'Install the matching \x60.ipk\x60 for opkg, or load the matching Docker archive with \x60docker load -i\x60. Verify package checksums with \x60SHA256SUMS\x60.\n' >> "$notes"

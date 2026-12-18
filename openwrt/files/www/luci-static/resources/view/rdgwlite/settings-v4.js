@@ -345,8 +345,10 @@ return view.extend({
 					return E('th', { 'class': 'th' }, label);
 				}))];
 				active.forEach(function(session) {
+					var location = E('span');
+					iplocation.show(location, session.source_ip);
 					var cells = [
-						E('td', { 'class': 'td' }, session.source_ip || '—'),
+						E('td', { 'class': 'td' }, [session.source_ip || '—', ' ', location]),
 						E('td', { 'class': 'td' }, session.target || '—'),
 						E('td', { 'class': 'td' }, session.user || '—'),
 						E('td', { 'class': 'td' }, formatDuration(session.created)),
@@ -560,6 +562,7 @@ return view.extend({
 						_('重启'), restart, refreshStatus);
 				}, 'action') : '',
 				E('h3', {}, _('当前会话')),
+				E('p', {}, _('公网 IP 来源地由浏览器通过 ipwho.is 查询，IP 地址会发送至该服务；结果仅供参考。')),
 				sessionRows
 			]);
 			var allowlistPanel = addTab(_('设备白名单'), [policy,

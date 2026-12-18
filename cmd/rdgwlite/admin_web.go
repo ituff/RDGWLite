@@ -81,9 +81,9 @@ func newAdminWeb(g *gateway, c *certificates) http.Handler {
 	mux.HandleFunc("GET /admin/iplocation.js", func(w http.ResponseWriter, _ *http.Request) {
 		data, _ := adminAssets.ReadFile("web/iplocation.js")
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		_, _ = w.Write([]byte("var ipLocation = (function() {\n"))
+		_, _ = w.Write([]byte("var ipLocation = (function(baseclass) {\n"))
 		_, _ = w.Write(data)
-		_, _ = w.Write([]byte("\n})();\ndocument.querySelectorAll('[data-source-ip]').forEach(function(el) { ipLocation.show(el, el.dataset.sourceIp); });\n"))
+		_, _ = w.Write([]byte("\n})({extend: function(methods) { return methods; }});\ndocument.querySelectorAll('[data-source-ip]').forEach(function(el) { ipLocation.show(el, el.dataset.sourceIp); });\n"))
 	})
 	authorImage := serveAdminAsset("wechat-one.png", "image/png")
 	mux.HandleFunc("GET /admin/wechat-one.png", func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +107,7 @@ func newAdminWeb(g *gateway, c *certificates) http.Handler {
 func protectManagement(next http.Handler, bodyLimit int64, acceptHost func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		policy := "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-		if r.URL.Path == "/admin/logs" {
+		if r.URL.Path == "/admin/logs" || r.URL.Path == "/admin/status" {
 			policy += "; connect-src 'self' https://ipwho.is"
 		}
 		w.Header().Set("Content-Security-Policy", policy)

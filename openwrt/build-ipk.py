@@ -8,11 +8,12 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tarfile
+import time
 from tempfile import TemporaryDirectory
 
 
 PACKAGE = "luci-app-rdgwlite"
-DEFAULT_VERSION = "0.1.7"
+DEFAULT_VERSION = "0.1.8"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 EXECUTABLES = {
@@ -22,7 +23,7 @@ EXECUTABLES = {
 }
 
 
-def tar_gz(files):
+def tar_gz(files, mtime=0):
     paths = {PurePosixPath(name).parent for name in files}
     directories = {PurePosixPath("."), *paths}
     for path in paths:
@@ -39,11 +40,16 @@ def tar_gz(files):
                 entry = tarfile.TarInfo("./" + path)
                 entry.mode = mode
                 entry.size = len(data)
+                entry.mtime = mtime
                 archive.addfile(entry, io.BytesIO(data))
     return result.getvalue()
 
 
 def package(binary, architecture, version):
+    # uhttpd uses file mtimes for conditional requests. A zero mtime makes
+    # browsers reuse old LuCI scripts after every upgrade (HTTP 304).
+    source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    file_mtime = int(source_date_epoch) if source_date_epoch is not None else int(time.time())
     contents = {}
     for source in (HERE / "files").rglob("*"):
         if source.is_file():
@@ -97,7 +103,7 @@ rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
     return tar_gz({
         "debian-binary": (b"2.0\n", 0o644),
         "control.tar.gz": (tar_gz(conf), 0o644),
-        "data.tar.gz": (tar_gz(contents), 0o644),
+        "data.tar.gz": (tar_gz(contents, mtime=file_mtime), 0o644),
     })
 
 

@@ -1,4 +1,5 @@
 'use strict';
+'require baseclass';
 
 // This LuCI module is also wrapped as a browser script by the web console.
 var cache = Object.create(null);
@@ -71,7 +72,7 @@ function query(ip) {
 	return cache[ip];
 }
 
-return {
+return baseclass.extend({
 	show: function(element, ip) {
 		if (!ip) return;
 		if (!publicAddress(ip)) {
@@ -81,4 +82,4 @@ return {
 		element.textContent = '（查询中…）';
 		query(ip).then(function(location) { element.textContent = '（' + location + '）'; });
 	}
-};
+});
